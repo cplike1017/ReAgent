@@ -317,7 +317,9 @@ python -m demos.research_tools_demo --output data/research-tools-demo
 python -m pytest -q tests/test_research_literature.py tests/test_research_full_text.py tests/test_research_tools.py tests/test_research_foundation.py
 ```
 
-固定 10/30 工程证据集单独运行：
+V2.2 的[公开论文复核包](research-review-v22.md)使用固定 PDF、原文定位与人工判断表。[多任务评测](research-task-suite-v22.md)另行记录模型输出、持久结果、工具失败、耗时与用量。两者均需要独立人工语义复核。
+
+固定 10/30 合成工程证据集可单独运行。
 
 ```bash
 python -m evals.research_evidence_acceptance --output evals/runs/research-evidence-v1

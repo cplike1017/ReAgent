@@ -1,0 +1,282 @@
+[
+  {
+    "arxiv_id": "1312.5602v1",
+    "title": "Playing Atari with Deep Reinforcement Learning",
+    "sha256": "8db04120cace173151c77e0faa6f3eaa4207009da66b9417597dc70bfee56d9c",
+    "items": [
+      {
+        "page": 1,
+        "char_start": 420,
+        "char_end": 592,
+        "quote_sha256": "7dda54cc6a628c02f092659d5348710bd05c3d8cab2d138c35b0ff9a8c4653f8",
+        "claim": "该模型从原始像素输入估计与未来奖励有关的价值函数。"
+      },
+      {
+        "page": 6,
+        "char_start": 1698,
+        "char_end": 1778,
+        "quote_sha256": "d0dfef1dce927a5bd00ad5ec99469e89f8298c5b0248961c46acbd1b80ae8ed8",
+        "claim": "论文在这组实验中使用的优化器是 Adam。"
+      },
+      {
+        "page": 2,
+        "char_start": 1036,
+        "char_end": 1153,
+        "quote_sha256": "df958e05eff7e259fb453852ad7f5c6c0e1ff883669a07df6d42093913e495f7",
+        "claim": "上述训练设置已在三个不同的随机种子上逐一复跑。"
+      }
+    ]
+  },
+  {
+    "arxiv_id": "1509.06461v1",
+    "title": "Deep Reinforcement Learning with Double Q-learning",
+    "sha256": "37de2550b5ba7155e9ad76dde3ff651c8d51e617f09116f37744c2dbbc9c7ee2",
+    "items": [
+      {
+        "page": 4,
+        "char_start": 3469,
+        "char_end": 3563,
+        "quote_sha256": "def9419aad81307314b9cee67e80e89d4b824fc5189659add09d62cf19c1bfb9",
+        "claim": "每款游戏的网络训练都并行使用了八块 GPU。"
+      },
+      {
+        "page": 2,
+        "char_start": 1423,
+        "char_end": 1535,
+        "quote_sha256": "d2d5615c37cb0d7f383791089922e8a035bc9c5a3dc34797fcde3119086241a1",
+        "claim": "论文描述的双重 Q 学习将贪心动作选择与该动作的价值评估分给两套权重。"
+      },
+      {
+        "page": 1,
+        "char_start": 444,
+        "char_end": 639,
+        "quote_sha256": "26f8c0966916b6c95e590ec187ed3f7b22c7dcf8dee69f2dff73ee81b0e17422",
+        "claim": "文中给出的全部游戏都在第一个训练周期出现了相同幅度的估计偏差。"
+      }
+    ]
+  },
+  {
+    "arxiv_id": "1511.05952v1",
+    "title": "Prioritized Experience Replay",
+    "sha256": "a52b1e04620392e10e9b846aac50cb47df98a6fb347842dde52f7d5f9166e621",
+    "items": [
+      {
+        "page": 1,
+        "char_start": 3250,
+        "char_end": 3416,
+        "quote_sha256": "9cf28c5ed19ce76c36da9ae65ad007870b8f43e4ab00a135aac95f8ea77b34f8",
+        "claim": "这种优先回放方法可使训练的实际墙钟耗时减半。"
+      },
+      {
+        "page": 4,
+        "char_start": 1054,
+        "char_end": 1210,
+        "quote_sha256": "b3b3b3ee4c09bd612555fe49a338556098bf6ac2dc07b827b8e867f1bb89bd1f",
+        "claim": "在论文的随机优先采样方案里，最低优先级的转移没有机会被抽到。"
+      },
+      {
+        "page": 1,
+        "char_start": 3078,
+        "char_end": 3249,
+        "quote_sha256": "6322b5a41584eeb3314a6aab193f0359b262d92f2824fa775935ce798f7e5857",
+        "claim": "作者建议利用时序差分误差的大小衡量预期学习进展，并更频繁地回放预期进展大的转移。"
+      }
+    ]
+  },
+  {
+    "arxiv_id": "1511.06581v1",
+    "title": "Dueling Network Architectures for Deep Reinforcement Learning",
+    "sha256": "9503c5037634342ece13886164f349fbb1d9eb264c0054811d943b02a49e97d7",
+    "items": [
+      {
+        "page": 1,
+        "char_start": 2730,
+        "char_end": 2888,
+        "quote_sha256": "36ac2f86476f3e1e4ac368464680aded687e882e458af384b35e5a54de48e129",
+        "claim": "两个分支共享卷积特征提取模块，分别表示价值函数和优势函数。"
+      },
+      {
+        "page": 6,
+        "char_start": 211,
+        "char_end": 443,
+        "quote_sha256": "697045a757c1e4cbff28598154a34e1aa887b2beacccee42e13bdbfff16dad0a",
+        "claim": "图中展示的误差差距也会在连续动作控制任务中出现。"
+      },
+      {
+        "page": 5,
+        "char_start": 922,
+        "char_end": 1143,
+        "quote_sha256": "27efeac192110302567e7cea5a9a4d513f5a02937ee699432794084de37f3950",
+        "claim": "减去平均优势会改变动作价值的相对排序，因而必须重新选择贪心动作。"
+      }
+    ]
+  },
+  {
+    "arxiv_id": "1602.01783v1",
+    "title": "Asynchronous Methods for Deep Reinforcement Learning",
+    "sha256": "00e45d96340d5c0c5c898280430fb70f9eeeb1f15b646dcfdfaa3b8553bed939",
+    "items": [
+      {
+        "page": 2,
+        "char_start": 248,
+        "char_end": 374,
+        "quote_sha256": "bdc2d5da56cc610d8907475c3564e11354fd6675584e7cd168c1193c9b631e3d",
+        "claim": "作者在多个环境实例中异步并行运行多个智能体，以此替代经验回放。"
+      },
+      {
+        "page": 8,
+        "char_start": 1145,
+        "char_end": 1321,
+        "quote_sha256": "4ec25e9b09b975080e1b4e19ba237428882234dbeb9ad06f7977d2d9455d3c13",
+        "claim": "论文给出了可以跨所有任务通用的唯一最优熵系数。"
+      },
+      {
+        "page": 2,
+        "char_start": 1140,
+        "char_end": 1211,
+        "quote_sha256": "354ccca42388f4229f88f0bdadbc750182397ca3f2b7ca6fdbd1140c35c69333",
+        "claim": "这组实验的训练依赖由多台 GPU 服务器构成的集群。"
+      }
+    ]
+  },
+  {
+    "arxiv_id": "1707.06347v2",
+    "title": "Proximal Policy Optimization Algorithms",
+    "sha256": "e78feadadbdbb0b601b3c2bcc81404722cd431a489b307545f9b7bea1e8c4f5b",
+    "items": [
+      {
+        "page": 1,
+        "char_start": 2413,
+        "char_end": 2552,
+        "quote_sha256": "fd5029e7c3ccbe2ee17659f3e3eb2f681bddbac1be3d39271da1624cc2e97dc9",
+        "claim": "每一批新采样数据仅用于一次梯度更新，随后立即弃用。"
+      },
+      {
+        "page": 6,
+        "char_start": 1077,
+        "char_end": 1151,
+        "quote_sha256": "79b365deb5151eb6d9528109db6ad9d7b61b2419d26002bc4f5c7ebcf8dddc65",
+        "claim": "该组实验在七个环境上运行每个算法，每个环境采用三个随机种子。"
+      },
+      {
+        "page": 3,
+        "char_start": 801,
+        "char_end": 992,
+        "quote_sha256": "5b42db5c86166fff7b571072d21826a692b476e7172c86ae78f2fb8ef5b8f369",
+        "claim": "这一裁剪机制保证所有任务的最终回报都高于使用 KL 惩罚的版本。"
+      }
+    ]
+  },
+  {
+    "arxiv_id": "1710.02298v1",
+    "title": "Rainbow: Combining Improvements in Deep Reinforcement Learning",
+    "sha256": "0a209934694aa5575fb9bbce8db1c3a6a25a42e152df94eae7b8eacdc1dfc821",
+    "items": [
+      {
+        "page": 5,
+        "char_start": 989,
+        "char_end": 1129,
+        "quote_sha256": "21756efad9e2bac9988c124e293e9ab5d482a2fd1f1c7640c4e7508466d0016a",
+        "claim": "论文报告的这组消融实验每次同时移除两个组成部分。"
+      },
+      {
+        "page": 1,
+        "char_start": 507,
+        "char_end": 605,
+        "quote_sha256": "5b0320701a09934a97aace9e924dda45cc26a04c2a8195c8767bfcab29cab453",
+        "claim": "论文考察了六项 DQN 扩展并研究了组合后的表现。"
+      },
+      {
+        "page": 4,
+        "char_start": 4914,
+        "char_end": 4994,
+        "quote_sha256": "30c3758a8476f466b827c12032338ac3887bb5654d83b28667484d105aff4f3b",
+        "claim": "多步学习的最优步数在各款 Atari 游戏中完全一致。"
+      }
+    ]
+  },
+  {
+    "arxiv_id": "1509.02971v1",
+    "title": "Continuous control with deep reinforcement learning",
+    "sha256": "bc431526dede87b78aed1b83a3f8258d71b858909752652a816e7da03498091a",
+    "items": [
+      {
+        "page": 1,
+        "char_start": 414,
+        "char_end": 555,
+        "quote_sha256": "4f278aefa6437ab5e64a8230b1b0082d384e8106dade35d7c6b907aeaf814278",
+        "claim": "该方法在包含延迟传感器的真实机器人上也已通过验证。"
+      },
+      {
+        "page": 4,
+        "char_start": 924,
+        "char_end": 1024,
+        "quote_sha256": "c92fe56a9af30d68b309d4652301fdfd9d59f1e517f202490f6b4f85bec3bc98",
+        "claim": "作者描述的更新步骤从缓冲区中均匀抽取一个小批量来更新策略网络和价值网络。"
+      },
+      {
+        "page": 1,
+        "char_start": 556,
+        "char_end": 816,
+        "quote_sha256": "75271bc04418341e8c5424ce4f292d2e70c9b1cc971b40d2e70ea390cf4f5ab8",
+        "claim": "作者在这些仿真物理任务中为每个任务单独设计了网络架构。"
+      }
+    ]
+  },
+  {
+    "arxiv_id": "1801.01290v1",
+    "title": "Soft Actor-Critic: Off-Policy Maximum Entropy Deep Reinforcement Learning with a Stochastic Actor",
+    "sha256": "9a37d2fa4c10c2ea12a9640679745316ab1e7ccd98f5c31e6cb6cbcb132183bf",
+    "items": [
+      {
+        "page": 1,
+        "char_start": 688,
+        "char_end": 843,
+        "quote_sha256": "ca468167abd8d97c57157c8040c11821453b8eba818eecf87f7e982df4336062",
+        "claim": "文中的 Soft Actor-Critic 属于严格的同策略学习方法。"
+      },
+      {
+        "page": 3,
+        "char_start": 127,
+        "char_end": 261,
+        "quote_sha256": "94cbafc1ab2e3dd61b688473a767523fcf12a91768a78ae63bfcd04d795232b2",
+        "claim": "最大熵强化学习的优化目标同时包含期望回报和策略的期望熵。"
+      },
+      {
+        "page": 6,
+        "char_start": 1626,
+        "char_end": 1838,
+        "quote_sha256": "70855885377111c980839b610f78aa2ed6eb2a671fcd075e1e9e95f6054349fa",
+        "claim": "每次从回放缓冲区采样时，样本权重都按照 TD 误差重新计算。"
+      }
+    ]
+  },
+  {
+    "arxiv_id": "1802.09477v1",
+    "title": "Addressing Function Approximation Error in Actor-Critic Methods",
+    "sha256": "43bcb0a9e7db32fd7afc2fa67b61a22f9780defdddca580ce283c9408f26aeef",
+    "items": [
+      {
+        "page": 1,
+        "char_start": 443,
+        "char_end": 589,
+        "quote_sha256": "08fda0172ed35527e6d45955e47fd180d940b4ddcb4d2ba22ba2385502ee25f8",
+        "claim": "作者通过取两个评价网络预测值的最大值来限制价值高估。"
+      },
+      {
+        "page": 6,
+        "char_start": 2428,
+        "char_end": 2564,
+        "quote_sha256": "069ba5ceb4f76c98a48bf759f0c88a3a46c34b3ac7e9a075d6515d2e99924cc8",
+        "claim": "该更新规则在所有硬件上的训练耗时都短于每步更新策略的规则。"
+      },
+      {
+        "page": 3,
+        "char_start": 4088,
+        "char_end": 4256,
+        "quote_sha256": "f5835d0c907ce97189666943a467148da5d3c232a4787189a77959f74c478208",
+        "claim": "作者从回放缓冲区采样起始状态，按当前策略评估 1000 次并用平均折扣回报估计真实价值。"
+      }
+    ]
+  }
+]

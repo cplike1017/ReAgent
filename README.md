@@ -107,6 +107,8 @@ EMBEDDING_MODEL=your-embedding-model
 
 #### 离线样例与验收
 
+[公开论文复核包](docs/research-review-v22.md)提供 10 篇固定版本论文的 30 条候选主张，可离线核对原页、导入和导出草稿、汇总分歧。首次运行 `python -m evals.research_review fetch --papers evals/runs/rl-papers` 下载并校验公开 PDF，再用 `python -m evals.research_review prepare --papers evals/runs/rl-papers --output evals/runs/review-01` 生成 `review.html`。主张待人工判断。
+
 以下命令各自使用新的输出目录。首个命令生成 PPO [示例报告](docs/examples/ppo-research-foundation-report.md)、数据库和快照。第二个使用脚本模型与合成 DQN 笔记生成对话、报告和 Trace。第三个用 10 份合成资料和 30 条主张测试去重、哈希、定位重开和待核验状态。
 
 ```bash
