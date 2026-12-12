@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ReAgent · Agent 工作台</title>
-<link rel="stylesheet" href="/style.css?v=33">
+<link rel="stylesheet" href="/style.css?v=34">
 </head>
 <body data-theme="light" data-color-theme="mint">
 <svg class="icon-sprite" aria-hidden="true" focusable="false">
@@ -422,6 +422,16 @@
             <label class="settings-row" for="settings-default-tab"><span>默认 Inspector Tab</span><select id="settings-default-tab"><option value="timeline">Timeline</option><option value="trace">Trace</option><option value="agents">Agents</option><option value="context">Context</option></select></label>
             <button id="clear-local-preferences" class="settings-row danger" type="button"><span>本地偏好</span><strong>恢复默认</strong></button>
           </div>
+          <details id="invocation-review">
+            <summary>工具结果核对</summary>
+            <p>先确认原执行已停止，再根据外部记录核对结果。保存后只会回放核对结论，不会重新执行工具。</p>
+            <div class="review-options">
+              <label><input type="checkbox" name="resolved"> 查看已核对记录</label>
+              <button type="button" class="mini-btn" data-review-refresh>刷新</button>
+            </div>
+            <p role="status" aria-live="polite"></p>
+            <div data-review-list></div>
+          </details>
           <form id="runtime-settings-form" class="runtime-settings-form">
             <fieldset>
               <legend>对话模型</legend>
@@ -461,6 +471,7 @@
 </div>
 
 <script src="/marked.min.js"></script>
-<script src="/app.js?v=33"></script>
+<script src="/invocation-review.js?v=1"></script>
+<script src="/app.js?v=34"></script>
 </body>
 </html>

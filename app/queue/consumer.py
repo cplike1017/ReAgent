@@ -11,7 +11,7 @@ import asyncio
 from typing import Awaitable, Callable
 
 from app.agent.runtime import AgentRuntime
-from app.errors import error_to_dict
+from app.errors import QueueError, error_to_dict
 from app.queue.models import Job, JobStatus, StreamDelivery
 from app.queue.producer import RedisJobQueue
 from app.tools.schemas import UserContext
@@ -58,6 +58,27 @@ async def _heartbeat_delivery(
                 return
 
 
+class _LeaseLost(QueueError):
+    """The previous worker must stop producing results and side effects."""
+
+
+async def _execute_with_lease(queue, delivery, runtime, job, message, user):
+    stop = asyncio.Event()
+    heartbeat = asyncio.create_task(_heartbeat_delivery(queue, delivery, stop))
+    work = asyncio.create_task(_execute_job(runtime, job, message, user))
+    try:
+        done, _ = await asyncio.wait({work, heartbeat}, return_when=asyncio.FIRST_COMPLETED)
+        if heartbeat in done:
+            await heartbeat  # Propagate a Redis error separately from an observed takeover.
+            raise _LeaseLost("任务已被接管")
+        return work.result()
+    finally:
+        stop.set()
+        if not work.done():
+            work.cancel()
+        await asyncio.gather(work, heartbeat, return_exceptions=True)
+
+
 async def process_job(
     queue: RedisJobQueue,
     runtime_factory: Callable[[], "object"],
@@ -77,16 +98,6 @@ async def process_job(
     if not started:
         return job
     recorder = recorder or getattr(queue, "recorder", None)
-    heartbeat_stop = asyncio.Event()
-    heartbeat_task = asyncio.create_task(
-        _heartbeat_delivery(queue, delivery, heartbeat_stop)
-    )
-
-    async def stop_heartbeat() -> None:
-        if not heartbeat_stop.is_set():
-            heartbeat_stop.set()
-        await heartbeat_task
-
     # ---- 跨进程 Trace 传播：保存旧上下文，处理完恢复 ----
     old_trace, old_span = current_trace_id.get(), current_span_id.get()
     ctx = job.trace_context or {}
@@ -107,14 +118,14 @@ async def process_job(
                 attributes={"job_id": job.job_id, "attempt": job.attempt},
                 recorder=recorder,
             ) as span:
-                result = await _execute_job(runtime, job, message, user)
+                result = await _execute_with_lease(queue, delivery, runtime, job, message, user)
                 span.output = {
                     "session_id": result.session_id,
                     "steps": result.steps,
                     "tool_calls": len(result.tool_calls),
                 }
         else:
-            result = await _execute_job(runtime, job, message, user)
+            result = await _execute_with_lease(queue, delivery, runtime, job, message, user)
 
         payload = {
             "answer": result.answer,
@@ -126,20 +137,20 @@ async def process_job(
             status=JobStatus.SUCCEEDED,
             result=payload,
         )
-    except Exception as exc:  # 任何异常都走重试 / 失败路径
-        error = error_to_dict(exc)
-        fresh = await queue.get_job(job.job_id)
-        if fresh is None:
+    except _LeaseLost:
+        current = await queue.get_job(job.job_id)
+        if current is None:
             raise
-        if fresh.status in {JobStatus.SUCCEEDED, JobStatus.FAILED}:
-            await queue.ack(delivery)
-            return fresh
-        if fresh.attempt + 1 < queue.max_attempts:
-            # 还有重试额度：attempt + 1，重新入队
-            fresh.attempt += 1
-            fresh.status = JobStatus.QUEUED
-            fresh.error = error
-            return await queue.retry(delivery, fresh)
+        return current
+    except Exception as exc:
+        error = error_to_dict(exc)
+        if job.attempt + 1 < queue.max_attempts:
+            # Only retry the attempt we actually ran. A later owner may
+            # already have enqueued a new attempt while this one was paused.
+            retry = job.model_copy(update={
+                "attempt": job.attempt + 1, "status": JobStatus.QUEUED, "error": error,
+            })
+            return await queue.retry(delivery, retry)
         # 用尽重试次数：最终失败
         return await queue.finish(
             delivery,
@@ -148,17 +159,14 @@ async def process_job(
         )
     finally:
         try:
-            await stop_heartbeat()
+            if runtime is not None and getattr(runtime_factory, "owns_runtime", False):
+                try:
+                    runtime.tool_gateway.close()
+                finally:
+                    close_llm = getattr(runtime.llm, "aclose", None)
+                    if close_llm is not None:
+                        await close_llm()
         finally:
-            try:
-                if runtime is not None and getattr(runtime_factory, "owns_runtime", False):
-                    try:
-                        runtime.tool_gateway.close()
-                    finally:
-                        close_llm = getattr(runtime.llm, "aclose", None)
-                        if close_llm is not None:
-                            await close_llm()
-            finally:
-                # 恢复调用前的 Trace 上下文，避免污染下一个 Job
-                current_trace_id.set(old_trace)
-                current_span_id.set(old_span)
+            # 恢复调用前的 Trace 上下文，避免污染下一个 Job
+            current_trace_id.set(old_trace)
+            current_span_id.set(old_span)

@@ -19,7 +19,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.queue.models import Job
-from app.queue.producer import RedisJobQueue, utc_now
+from app.queue.producer import RedisJobQueue, RequestConflict, utc_now
 from app.tools.schemas import UserContext
 from app.tracing.context import get_trace_context
 from app.tracing.span import trace_span
@@ -36,7 +36,7 @@ class ChatRequest(BaseModel):
     message: str = Field(description="用户消息")
     session_id: str | None = Field(default=None, description="会话 ID；缺省时自动创建")
     idempotency_key: str | None = Field(
-        default=None, description="幂等键：相同键的重复提交只执行一次"
+        default=None, description="同键同请求复用原任务，消息、会话或身份不一致时返回 409"
     )
     # 权限上下文（第五阶段 Tool Permission / Policy 使用）
     user_id: str | None = None
@@ -71,7 +71,10 @@ async def chat(req: ChatRequest, request: Request) -> dict:
             trace_context=get_trace_context(),
             created_at=utc_now(),
         )
-        enqueued = await queue.enqueue(job)
+        try:
+            enqueued = await queue.enqueue(job, generated_session=not req.session_id)
+        except RequestConflict as exc:
+            raise HTTPException(status_code=409, detail={"code": exc.code, "message": exc.message}) from exc
         return {
             "request_id": enqueued.request_id,
             "job_id": enqueued.job_id,

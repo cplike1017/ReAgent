@@ -36,9 +36,10 @@ class Job(BaseModel):
 
 @dataclass(frozen=True)
 class StreamDelivery:
-    """Consumer Group 交付凭证；ACK 必须使用对应的 Stream message id。"""
+    """Receipt for one PEL owner and delivery count. A claim invalidates older receipts."""
 
     message_id: str
     job: Job
     consumer_name: str
     claimed: bool = False
+    lease_version: int = 1

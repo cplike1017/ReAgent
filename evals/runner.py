@@ -5,6 +5,7 @@ Eval Runner：运行评测数据集并输出指标报告。
     python -m evals.runner                          # 运行全部用例
     python -m evals.runner --tag candidate          # 打标签
     python -m evals.runner --compare evals/runs/eval_run_xxx.json   # 回归对比
+    python -m evals.runner --offline-both --output evals/runs/pair-1
 
 流程：
     1. 加载 evals/datasets/basic_agent.jsonl（30+ 用例）
@@ -19,11 +20,13 @@ Eval Runner：运行评测数据集并输出指标报告。
 """
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import subprocess
 from datetime import datetime, timezone
 from uuid import uuid4
+from pathlib import Path
 
 from app.agent.react_loop import LoopHooks
 from app.agent.runtime import AgentRuntime
@@ -32,6 +35,7 @@ from app.config import Settings, get_settings
 from app.llm.client import create_llm_client
 from app.session.repository import SQLiteSessionRepository
 from app.tools.builtin import build_default_registry
+from app.tools.builtin.weather import stub_weather_handler
 from app.tools.gateway import ToolGateway
 from app.tools.registry import ToolDefinition
 from app.tools.schemas import UserContext
@@ -41,8 +45,8 @@ from evals.evaluators import CaseResult, compute_metrics, evaluate_case
 from evals.report import compare_runs, save_regression_report
 
 
-class SimulatedCrash(RuntimeError):
-    """模拟进程崩溃（Checkpoint Recovery 用例使用）。"""
+class SimulatedCrash(BaseException):
+    """Simulate a process interruption outside Plan's ordinary step error handling."""
 
 
 def _crash(*args, **kwargs):
@@ -70,6 +74,14 @@ def git_commit_sha() -> str | None:
         return None
 
 
+def git_dirty() -> bool | None:
+    try:
+        out = subprocess.run(["git", "status", "--porcelain"], capture_output=True, timeout=5)
+        return bool(out.stdout.strip()) if out.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
 # 评测默认用户：持有 weather:read，使普通天气用例通过权限校验；
 # policy_reject 用例显式覆盖为无权限用户，验证 Permission/Policy 拦截。
 _DEFAULT_EVAL_USER = UserContext(user_id="eval_user", permissions=["weather:read"])
@@ -84,7 +96,7 @@ async def run_single_case(
 ) -> CaseResult:
     """执行一个用例并评测。"""
     case_id = case["case_id"]
-    session_id = f"eval_{case_id}"
+    session_id = f"eval_{uuid4().hex[:12]}_{case_id}"
 
     # 预置会话历史（Session / Context 用例）
     if case.get("session_history"):
@@ -107,6 +119,8 @@ async def run_single_case(
                     )
                 except SimulatedCrash:
                     span.attributes.update(crashed=True)
+                else:
+                    raise RuntimeError("recovery test did not interrupt the run")
                 result = await runtime.resume(session_id, user=user)
             else:
                 result = await runtime.run(case["input"], session_id=session_id, user=user)
@@ -117,12 +131,17 @@ async def run_single_case(
                 category=case.get("category", ""),
                 trace_id=span.trace_id,
                 checkpoint_id=None,
+                recovery_success=False if case.get("recovery") else None,
+                has_plan_expectation=(
+                    bool(case.get("expected", {}).get("requires_plan"))
+                    or (case.get("category") == "multi_step" and runtime.settings.agent_mode == "plan")
+                ),
                 error=f"{type(exc).__name__}: {exc}",
             )
             return cr
 
     spans = recorder.load_trace(result.trace_id or span.trace_id)
-    cr = evaluate_case(case, result, spans)
+    cr = evaluate_case(case, result, spans, agent_mode=runtime.settings.agent_mode)
     cr.trace_id = result.trace_id or span.trace_id
     cr.checkpoint_id = result.checkpoint_id
     return cr
@@ -144,7 +163,7 @@ def build_runner_runtime(settings: Settings, recorder: TraceRecorder) -> AgentRu
             name="get_weather",
             description=weather.description,
             input_model=weather.input_model,
-            handler=weather.handler,
+            handler=stub_weather_handler,
             timeout_seconds=weather.timeout_seconds,
             required_permission="weather:read",
         ),
@@ -165,6 +184,7 @@ def build_runner_runtime(settings: Settings, recorder: TraceRecorder) -> AgentRu
 async def run_evals(settings: Settings, dataset_path: str, tag: str = "candidate") -> dict:
     """执行一次完整 Eval Run，返回 Run 数据。"""
     cases = load_dataset(dataset_path)
+    dataset_sha256 = hashlib.sha256(Path(dataset_path).read_bytes()).hexdigest()
     recorder = TraceRecorder(
         settings.trace_file,
         enabled=True,  # 评测强制开启 Trace（指标依赖）
@@ -176,12 +196,19 @@ async def run_evals(settings: Settings, dataset_path: str, tag: str = "candidate
     print(f"LLM: {settings.llm_provider_resolved} / {settings.llm_model}")
 
     results: list[CaseResult] = []
-    for i, case in enumerate(cases, 1):
-        cr = await run_single_case(runtime, recorder, case, runtime.session_repo, runtime.checkpoint_repo)
-        results.append(cr)
-        status = "✓" if cr.task_success else "✗"
-        print(f"  [{i:>2}/{len(cases)}] {cr.case_id:<12} {cr.category:<20} {status} "
-              f"(tool={cr.tool_call_count}, llm={cr.llm_call_count}, trace={cr.trace_id[:20]}...)")
+    try:
+        for i, case in enumerate(cases, 1):
+            cr = await run_single_case(runtime, recorder, case, runtime.session_repo, runtime.checkpoint_repo)
+            results.append(cr)
+            status = "PASS" if cr.task_success else "FAIL"
+            print(f"  [{i:>2}/{len(cases)}] {cr.case_id:<12} {cr.category:<20} {status} "
+                  f"(tool={cr.tool_call_count}, llm={cr.llm_call_count}, trace={cr.trace_id[:20]}...)")
+    finally:
+        runtime.tool_gateway.close()
+        runtime.checkpoint_repo.close()
+        runtime.session_repo.close()
+        if close := getattr(runtime.llm, "aclose", None):
+            await close()
 
     metrics = compute_metrics(results)
     eval_run = {
@@ -189,11 +216,20 @@ async def run_evals(settings: Settings, dataset_path: str, tag: str = "candidate
         "created_at": datetime.now(timezone.utc).isoformat(),
         "tag": tag,
         "dataset": os.path.basename(dataset_path),
+        "dataset_sha256": dataset_sha256,
+        "evaluator_version": "structured-v3",
+        "agent_mode": settings.agent_mode,
+        "planner_strategy": settings.planner_strategy if settings.agent_mode == "plan" else None,
+        "llm_provider": settings.llm_provider_resolved,
+        "llm_model": settings.llm_model if settings.llm_provider_resolved != "stub" else "stub",
+        "weather_provider": "stub",
+        "tools": sorted(tool.name for tool in runtime.registry.all()),
         "agent_version": settings.agent_version,
         "prompt_version": settings.prompt_version,
         "tool_schema_version": settings.tool_schema_version,
         "dataset_version": settings.dataset_version,
         "git_commit": git_commit_sha(),
+        "git_dirty": git_dirty(),
         "metrics": metrics,
         "cases": [cr.model_dump() for cr in results],
     }
@@ -207,10 +243,41 @@ async def run_evals(settings: Settings, dataset_path: str, tag: str = "candidate
     return eval_run
 
 
+async def run_offline_pair(dataset_path: str, output: Path, tag: str = "candidate") -> dict:
+    """Compare both modes using local fixtures and separate state."""
+    output = output.resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    runs = {}
+    for mode in ("react", "plan"):
+        directory = output / mode
+        directory.mkdir()
+        settings = Settings(
+            _env_file=None, environment="test", llm_provider="stub", llm_model="stub",
+            embedding_provider="stub", memory_enabled=False, weather_use_real_api=False,
+            agent_mode=mode, planner_strategy="stub", policy_require_confirmation_risks="",
+            trace_capture_content=False, trace_file=str(directory / "trace.jsonl"),
+            database_url=f"sqlite:///{(directory / 'agent.db').as_posix()}",
+            eval_run_dir=str(directory), max_agent_steps=8, max_plan_revisions=2,
+        )
+        runs[mode] = await run_evals(settings, dataset_path, tag=f"{tag}_{mode}")
+    report = compare_runs(runs["react"], runs["plan"])
+    save_regression_report(report, str(output / "comparison.json"))
+    markdown = "# Offline comparison\n\n| Mode | Tasks | Outcomes | Recovery | Plan coverage |\n|---|---|---|---|---|\n"
+    for mode, run in runs.items():
+        metrics = run["metrics"]
+        values = [metrics[k] for k in ("task_success_rate", "outcome_success_rate", "recovery_rate", "plan_accuracy")]
+        markdown += f"| {mode} | " + " | ".join("N/A" if v is None else f"{v:.2%}" for v in values) + " |\n"
+    markdown += "\n" + report.to_markdown() + "\n"
+    (output / "comparison.md").write_text(markdown, encoding="utf-8")
+    print(markdown)
+    return runs
+
+
 def print_metrics(metrics: dict) -> None:
     """打印指标表格。"""
     print("\n================ 指标报告 ================")
     rows = [
+        ("Outcome Success（跨模式结果达标率）", metrics["outcome_success_rate"]),
         ("Task Success Rate（任务成功率）", metrics["task_success_rate"]),
         ("Tool Selection Accuracy（工具选择准确率）", metrics["tool_selection_accuracy"]),
         ("Argument Accuracy（参数准确率）", metrics["argument_accuracy"]),
@@ -237,7 +304,22 @@ async def main() -> None:
     parser.add_argument("--dataset", default="evals/datasets/basic_agent.jsonl")
     parser.add_argument("--tag", default="candidate")
     parser.add_argument("--compare", default=None, help="Baseline Eval Run JSON 路径")
+    parser.add_argument("--offline-both", action="store_true", help="独立运行离线 ReAct 和 Plan 并比较")
+    parser.add_argument("--output", type=Path, help="双模式评测的全新输出目录")
     args = parser.parse_args()
+
+    if args.offline_both:
+        if args.compare or args.output is None:
+            parser.error("--offline-both requires --output and cannot be combined with --compare")
+        try:
+            runs = await run_offline_pair(args.dataset, args.output, args.tag)
+        except FileExistsError:
+            parser.error("Output already exists. Choose a new --output directory.")
+        if any(not run["cases"] or not all(case["task_success"] for case in run["cases"]) for run in runs.values()):
+            raise SystemExit(1)
+        return
+    if args.output:
+        parser.error("--output requires --offline-both")
 
     settings = get_settings()
     run_data = await run_evals(settings, args.dataset, args.tag)

@@ -200,6 +200,12 @@ def weather_handler(city: str) -> str:
             pass  # 回退 Stub
 
     # 3) Stub 兜底
+    return stub_weather_handler(city)
+
+
+def stub_weather_handler(city: str) -> str:
+    """Deterministic fixture used by evals, independent of local API configuration."""
+    city = city.strip()
     if city in _STUB_WEATHER:
         return _STUB_WEATHER[city]
     supported = "、".join(_STUB_WEATHER)

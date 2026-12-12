@@ -1,5 +1,20 @@
 # Redis Stream 任务队列替换执行计划
 
+## V2.1 接管与请求冲突
+
+`POST /api/chat` 为客户端原始会话选择、消息和调用者身份保存 SHA-256 摘要。省略会话时，重试仍复用首次生成的会话。同键同请求返回原任务，同键不同请求返回 HTTP 409 和 `IDEMPOTENCY_CONFLICT`，不暴露原会话或排入新消息。旧任务缺少摘要时按已存的实际会话和内容核对，无法确认会话是否自动生成时保守拒绝。
+
+Worker 用 Stream 消息 ID、消费者、PEL 投递次数和任务 attempt 识别一次交付。`XAUTOCLAIM` 与读取新版本、递增组级变更计数在同一 Redis 事务中完成。每次开始、心跳、提交、重试与确认都核对交付凭证，并用 `WATCH` 保护 Job 和组级计数。接管后即使消费者同名，旧凭证也不能续约、写结果、删除消息或消耗重试次数。失租心跳会请求取消旧工作，无法撤回已经发出的外部请求或同步线程中的副作用。
+
+升级时先停止旧 Worker，避免不同版本混用。不要在队列实现之外直接修改 PEL。心跳用 `XCLAIM JUSTID` 保留投递次数。旧 Stream 消息没有 attempt 字段时，仍核对当前 Job 和 PEL 版本。高并发部署需监控同一组内的事务冲突及重试。
+
+默认通过 fakeredis 执行双客户端验收。设置以下环境变量后会同时对指定测试 Redis 7 运行同一组用例，测试只清理自身随机前缀下的键。
+
+```powershell
+$env:REAGENT_TEST_REDIS_URL = "redis://127.0.0.1:6379/15"
+.\.venv\Scripts\python.exe -m pytest -q tests/test_queue_leases.py
+```
+
 ## 目标与边界
 
 将 `/api/chat` 到 Worker 的任务传输从 Redis List（`RPUSH` / `BLPOP`）替换为 Redis Stream Consumer Group，并保留现有 Job Hash、HTTP 提交接口和查询接口。

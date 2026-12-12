@@ -126,6 +126,8 @@ class ToolGateway:
                 "success": result.success,
                 "error_type": result.error.type if result.error else None,
             }
+            if result.metadata.get("idempotency_replayed"):
+                span.output["idempotency_replayed"] = True
             return result
 
     async def _execute_impl(
@@ -204,7 +206,10 @@ class ToolGateway:
             metadata["invocation_key"] = invocation_key
             try:
                 fingerprint = invocation_fingerprint(name, canonical_args, user.user_id if user else None)
-                claim = self.invocation_repo.claim(invocation_key, fingerprint)
+                claim = self.invocation_repo.claim(
+                    invocation_key, fingerprint, tool_name=name, context=context,
+                    execution_budget=tool.timeout_seconds * (self.max_retries + 1),
+                )
             except ToolIdempotencyError as exc:
                 return ToolResult.fail(name, exc, metadata=self._meta(start, metadata))
             except Exception as exc:
@@ -213,6 +218,8 @@ class ToolGateway:
             if not claim.claimed:
                 if claim.status == "COMPLETED" and claim.result is not None:
                     replay = claim.result.model_copy(deep=True)
+                    if not replay.tool_name and replay.metadata.get("manually_resolved"):
+                        replay.tool_name = name  # Legacy ledger rows contain only the fingerprint.
                     replay.metadata["idempotency_replayed"] = True
                     return replay
                 code = "INVOCATION_IN_PROGRESS" if claim.status == "RUNNING" else "INVOCATION_OUTCOME_UNKNOWN"

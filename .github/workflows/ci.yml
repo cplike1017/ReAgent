@@ -1,0 +1,41 @@
+name: ReAgent regression
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s
+          --health-timeout 3s --health-retries 10
+    env:
+      LLM_PROVIDER: stub
+      EMBEDDING_PROVIDER: stub
+      WEATHER_USE_REAL_API: "false"
+      REAGENT_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pip check
+      - run: for script in app/static/*.js; do node --check "$script"; done
+      - run: python -m pytest -q -rs --tb=short
+      - run: python -m evals.runner --offline-both --output "${{ runner.temp }}/offline-evals"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: offline-evaluation
+          path: ${{ runner.temp }}/offline-evals/comparison.md
+          if-no-files-found: warn

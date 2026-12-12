@@ -56,20 +56,22 @@ Stage 3 的 `runtime.run()` 仍是同步阻塞调用。文档虽然介绍了 `re
 ```text
 POST /api/chat {message, session_id?, idempotency_key?}
   → 生成 request_id / job_id
-  → 幂等检查：request_id 已存在？返回已有 Job
+  → 同键同内容返回已有 Job，同键不同内容返回 HTTP 409
   → Redis 事务：写 request 映射 + Job Hash + XADD Stream
   → 返回 {request_id, job_id, session_id, status: "QUEUED"}
 
 Worker 循环：
   → 优先 XAUTOCLAIM 超时 Pending；否则 XREADGROUP 读取新消息
-  → update_status(RUNNING)
-  → heartbeat 刷新 PEL idle，防止长任务被误接管
+  → start(delivery) 核对 PEL 所有者、投递版本和 attempt，再标记 RUNNING
+  → heartbeat 刷新 PEL idle，失去凭证则停止工作
   → 加载 Session → AgentRuntime.run(message, session_id)
   → Redis 事务：保存 SUCCEEDED + XACK + XDEL
   → 异常：attempt+1 < max_attempts ? 原子重试交接 : 保存 FAILED + XACK
 ```
 
 ## 核心数据结构
+
+V2.1 的交付凭证、事务检查、旧数据兼容和双客户端验收见[队列说明](redis-stream-queue-migration-plan.md)。
 
 ```python
 class Job(BaseModel):

@@ -1,10 +1,12 @@
 # 通用科研基础：项目、资料与证据闭环
 
+2026-09-22 M2 接续：新增 [SB3 2.7.0 PPO/DQN 静态参数子集与协议资料指纹](research-backends.md)，科研 Schema 升至 v5，沿用现有 30 个 Web 工具。旧协议哈希保留，环境/data/依赖锁绑定由服务端校验，资料损坏会阻断当前复现清单。仍不执行训练或证明科学结论。
+
 交付范围：改进计划第 18 节的 M0/R01 首个切片及 M1 的 Web Agent 工具接入。实现与算法无关的 Project → Artifact → PaperVersion → EvidenceSpan → Claim → Markdown Report，支持不同研究主题的本地归档、确定性查询和聊天工具调用。用户选择的 **PPO 单智能体复现与实验分析** 仅作为首个验收样例。
 
 产品目标是通用 Agent 加上可复用的强化学习科研能力：根据用户问题选择资料、工具和工作流。PPO、其他算法及不同实验环境应作为项目输入或适配器配置，不能成为公共模型、路由或任务规划的固定前提。
 
-这不是整个 M0–M6 路线图的完成状态。当前全文能力限于受控 arXiv PDF 快照和按需页提取；批量资料集、OCR、PDF 分块索引、ExperimentSpec/Run、方法卡、统计分析和训练 Runner 仍在后续工作包中。Web 聊天通过 ToolGateway 调用与 API 相同的 ResearchService，不绕经内部 HTTP。
+这不是整个 M0–M6 路线图的完成状态。当前全文能力限于受控 arXiv PDF 快照和按需页提取；R04 已新增方法卡与不可变 ExperimentSpec 草稿、校验和导出，详见 [R04 协议说明](research-protocols.md)。M2 已新增[结构化交接与分级复现清单](research-workflows.md)，只记录外部证据，所有阶段仍待核验。批量资料集、OCR、PDF 分块索引、完整复现工作流、TrainingRun、统计分析和训练 Runner 仍待实现。Web 聊天通过 ToolGateway 调用与 API 相同的 ResearchService，不绕经内部 HTTP。
 
 ## 1. 启用与存储
 
@@ -184,7 +186,7 @@ M1 真实供应商验收脚本（2026-09-20）：新增隔离的公开 DQN `1312
 
 工具白名单复测使用同一论文和验收标准，只暴露 4 个必需工具：5 次模型调用、4 次工具调用、18,143 tokens，一次通过，较前次总 token 减少约 69.7%。这说明工具 Schema 是主要上下文成本之一；该白名单仅用于固定验收运行，不改变 Web 默认工具集。
 
-Web Agent 工具、R02 的结构化 arXiv 元数据/摘要导入、R03 的受控 PDF 快照/页级读取、fixed 10/30 工程门槛、一个真实模型非 PPO 任务、持久查询历史、项目混合检索、比较/引用导出以及 Library/Evidence Inspector 最小界面已经落地。下一步进入 R04 方法卡和 ExperimentSpec 校验。R05 实现按独立训练 seed 进行的统计分析。算法特定规则和执行命令通过适配器提供，验收必须同时覆盖非 PPO 任务和不涉及训练的文献任务。
+Web Agent 工具、R02 的结构化 arXiv 元数据/摘要导入、R03 的受控 PDF 快照/页级读取、fixed 10/30 工程门槛、一个真实模型非 PPO 任务、持久查询历史、项目混合检索、比较/引用导出以及 Library/Evidence Inspector 最小界面已经落地。2026-09-22 已新增 R04 方法卡和协议草稿首个切片；同日继续交付 M2 结构化交接、分级复现清单及两份应用 Skill。同日又补充 SB3 2.7.0 静态参数子集与环境/data/依赖锁 Artifact 指纹。下一步是实际任务评测和更完整的后端语义契约。M1-A01—A05 的分块索引、人工标注、多任务语义评测、来源导航和前端模块拆分仍未完成。R05 的 seed-aware 统计尚未实现。算法特定规则和执行命令通过适配器提供，验收必须同时覆盖非 PPO 任务和不涉及训练的文献任务。
 
 M1 检索切片验收（2026-09-20）：6 项查询/迁移契约、90 项科研组合回归通过；最终全量 495 passed、3 skipped，保留同一个依赖警告。Docker 在持久 `/data` 上应用迁移 `[1,2]`，真实 `qwen3.7-text-embedding` 返回 1024 维向量；两篇 synthetic 元数据的重复混合查询保持同一首位结果、2 个候选缓存和 2 条查询历史，API 重启后历史仍可读取。该验收不表示 PDF 全文已建立向量索引或结果经过人工语义判定。
 
@@ -196,7 +198,7 @@ M1 Library/Evidence Inspector 验收（2026-09-20）：前端专项 109 passed�
 
 ## 8. Web 聊天科研工具
 
-启用 `RESEARCH_ENABLED=true` 并重启 API 后，Web 直连聊天的工具列表增加以下 18 个工具。主 Agent 使用现有模型选择工具；ReAct 和 Plan 执行均沿用 ToolGateway。关闭科研开关时不注册工具、不创建科研表。API 与工具共享服务、数据库和快照目录。
+启用 `RESEARCH_ENABLED=true` 并重启 API 后，Web 直连聊天共注册 30 个科研工具：以下 18 个文献/证据工具，加上 [R04 的 8 个方法卡/协议工具](research-protocols.md#web-agent-工具)和 [M2 的 4 个交接/清单工具](research-workflows.md#api-与工具)。主 Agent 使用现有模型选择工具；ReAct 和 Plan 执行均沿用 ToolGateway。关闭科研开关时不注册工具、不创建科研表。API 与工具共享服务、数据库和快照目录。
 
 | 工具 | 用途 |
 | --- | --- |
@@ -222,7 +224,7 @@ M1 Library/Evidence Inspector 验收（2026-09-20）：前端专项 109 passed�
 
 实际模型是否正确执行需要任务评测；Stub 不会自行理解并规划这个新流程。工具不绑定 PPO，也不自动选择训练任务。已有项目时最好在消息中给出目标 `project_id`；会话没有隐含的全局当前项目。除了创建/列出项目，每个工具都要求显式项目 ID，证据与资料关联由服务端校验。
 
-分页列表默认 50、最多 200 条；页读取最多 20000 字符，`next_offset` 非空时继续读取。`resource` 只接受四种科研集合；额外输入字段和 `verification_status=verified` 被拒绝。错误保留 `research_not_found`、`research_invalid`、`research_conflict` 等领域代码，模型应先核对来源和参数。创建项目、证据与主张尚无业务幂等键；Gateway 不自动重试这些领域失败，超时后需先查询是否已经写入，避免重复创建。
+分页列表默认 50、最多 200 条；页读取最多 20000 字符，`next_offset` 非空时继续读取。通用 `resource` 接受 artifacts/papers/evidence/claims/method_cards 五种集合，混合检索仍只搜索 papers/evidence/claims；额外输入字段和 `verification_status=verified` 被拒绝。错误保留 `research_not_found`、`research_invalid`、`research_conflict` 等领域代码，模型应先核对来源和参数。创建项目、证据与主张尚无业务幂等键；Gateway 不自动重试这些领域失败，超时后需先查询是否已经写入，避免重复创建。
 
 同一链路保留工具结果、会话消息和现有 Trace（按 Trace 配置采集）。`locator_verified` 仅证明摘录定位；`verification_status` 固定为 `unverified`。导出报告返回正文，不创建额外文件；二进制资料下载仍走 API。
 

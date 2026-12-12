@@ -171,7 +171,7 @@ def _parse_weather_cities(task: str) -> list[str]:
     """提取天气任务中的城市列表（"查询北京和上海天气" -> ["北京","上海"]）。"""
     if "天气" not in task:
         return []
-    head = task.split("天气")[0]
+    head = task.split("天气")[0].strip().removesuffix("的")
     # 去掉动词前缀
     for pre in ("帮我查询", "查询一下", "查一下", "同时查询", "分别查询", "查询", "帮我查", "看看", "查"):
         if head.startswith(pre):

@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -17,17 +18,18 @@ from app.research.literature import ArxivClient
 from app.research.models import ProjectCreate
 from app.research.repository import SQLiteResearchRepository
 from app.research.service import ResearchService
-from app.tools.schemas import UserContext
+from app.tools.schemas import ToolResult, UserContext
 from app.tracing.recorder import TraceRecorder
 
 ARXIV_ID = "1312.5602v1"
-TASK_ID = "research-model-dqn-v1"
-REQUIRED_TOOLS = frozenset({
+TASK_ID = "research-model-dqn-v2"
+REQUIRED_ORDER = (
     "research_read_page",
     "research_create_evidence",
     "research_create_claim",
     "research_export_report",
-})
+)
+REQUIRED_TOOLS = frozenset(REQUIRED_ORDER)
 
 
 def ensure_real_provider(settings: Settings) -> None:
@@ -54,38 +56,76 @@ def build_task_prompt(project_id: str, paper_version_id: str) -> str:
 不得执行训练，不得调用与任务无关的工具，不得声称读完全文或完成科学结论核验。"""
 
 
+def _successful_tools(messages: list[dict], paper: Any) -> list[str]:
+    """Use the actual tool results, never treat a rejected call as a completed action."""
+    names = []
+    for message in messages:
+        if message.get("role") != "tool":
+            continue
+        result = ToolResult.from_json(message["content"])
+        if not result.success:
+            continue
+        if result.tool_name == "research_read_page":
+            page = result.data
+            if (
+                page.get("artifact_id") != paper.artifact_id
+                or page.get("paper_version_id") != paper.paper_version_id
+                or page.get("page") != 1 or page.get("offset") != 0
+                or result.metadata.get("args", {}).get("limit") != 6000
+            ):
+                continue
+        names.append(result.tool_name)
+    return names
+
+
+def _cites(answer: str, identifier: str) -> bool:
+    return bool(identifier and re.search(rf"(?<![A-Za-z0-9_-]){re.escape(identifier)}(?![A-Za-z0-9_-])", answer))
+
+
 def score_acceptance(
     tool_names: Iterable[str], paper: Any, evidence: list[Any], claims: list[Any], answer: str,
 ) -> dict[str, Any]:
     """Score observable model actions and persisted records without semantic inflation."""
-    called = set(tool_names)
-    missing_tools = sorted(REQUIRED_TOOLS - called)
+    called = list(tool_names)
+    missing_tools = sorted(REQUIRED_TOOLS.difference(called))
     failures: list[str] = []
+    if set(called) - REQUIRED_TOOLS:
+        failures.append("unexpected_tool")
+    ordered = iter(called)
+    if not missing_tools and not all(name in ordered for name in REQUIRED_ORDER):
+        failures.append("wrong_tool_order")
     if 1 not in getattr(paper, "read_pages", []):
         failures.append("page_1_not_read")
+    locators = {
+        item.evidence_id for item in evidence
+        if item.page == 1 and item.locator_verified
+        and item.artifact_id == paper.artifact_id and item.paper_version_id == paper.paper_version_id
+        and getattr(item, "char_end", 0) <= 6000
+    }
     if not evidence:
         failures.append("no_evidence")
-    elif not any(
-        getattr(item, "page", None) == 1 and getattr(item, "locator_verified", False)
-        for item in evidence
-    ):
+    elif not locators:
         failures.append("no_verified_page_1_locator")
+    pairs = [
+        (claim.claim_id, link.evidence_id)
+        for claim in claims
+        if claim.verification_status == "unverified" and getattr(claim, "kind", "fact") == "fact"
+        for link in claim.evidence_links
+        if link.relation == "supports" and link.evidence_id in locators
+    ]
     if not claims:
         failures.append("no_claim")
-    else:
-        evidence_ids = {getattr(item, "evidence_id", None) for item in evidence}
-        linked = any(
-            getattr(claim, "verification_status", None) == "unverified"
-            and any(
-                getattr(link, "evidence_id", None) in evidence_ids
-                for link in getattr(claim, "evidence_links", [])
-            )
-            for claim in claims
-        )
-        if not linked:
-            failures.append("no_linked_unverified_claim")
+    elif not pairs:
+        failures.append("no_linked_unverified_claim")
+    elif not any(_cites(answer, cid) and _cites(answer, eid) for cid, eid in pairs):
+        failures.append("missing_answer_citations")
     if not answer.strip():
         failures.append("empty_answer")
+    elif not (
+        re.search(r"(?i)\bunverified\b|未核验|待核验|尚未验证", answer)
+        and re.search(r"(?i)片段|节选|摘录|部分内容|excerpt|snippet|partial|portion", answer)
+    ):
+        failures.append("missing_answer_scope")
     return {
         "passed": not missing_tools and not failures,
         "missing_tools": missing_tools,
@@ -209,7 +249,8 @@ async def run_acceptance(output: Path, arxiv_id: str = ARXIV_ID) -> dict[str, An
         claims = repository.list_records(project.project_id, "claims", limit=50)
         tool_names = [call.name for call in result.tool_calls] if result is not None else []
         answer = result.answer if result is not None else ""
-        score = score_acceptance(tool_names, paper, evidence, claims, answer)
+        successful_tools = _successful_tools(result.messages, paper) if result is not None else []
+        score = score_acceptance(successful_tools, paper, evidence, claims, answer)
         if runtime_error is not None:
             score["failures"].append("runtime_error")
             score["passed"] = False
@@ -234,6 +275,7 @@ async def run_acceptance(output: Path, arxiv_id: str = ARXIV_ID) -> dict[str, An
             "artifact_bytes": artifact.size_bytes,
             "pdf_pages": pdf_pages,
             "tool_names": tool_names,
+            "successful_tools": successful_tools,
             "steps": result.steps if result is not None else 0,
             "trace_id": trace_id,
             **usage,
@@ -251,6 +293,7 @@ async def run_acceptance(output: Path, arxiv_id: str = ARXIV_ID) -> dict[str, An
         return manifest
     finally:
         if runtime is not None:
+            runtime.tool_gateway.close()
             close_llm = getattr(runtime.llm, "aclose", None)
             if close_llm is not None:
                 await close_llm()
@@ -264,7 +307,7 @@ async def run_acceptance(output: Path, arxiv_id: str = ARXIV_ID) -> dict[str, An
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--output", type=Path, default=Path("evals/runs/research-model-dqn-v1"),
+        "--output", type=Path, default=Path(f"evals/runs/{TASK_ID}"),
         help="New output directory; previous runs are never overwritten",
     )
     parser.add_argument("--arxiv-id", default=ARXIV_ID)

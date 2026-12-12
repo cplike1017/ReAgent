@@ -1,4 +1,4 @@
-"""Versioned, additive migrations in one SQLite transaction.
+"""Versioned migrations in one SQLite transaction.
 
 This module never uses user_version (shared with other application modules)
 or executescript (which may implicitly commit an existing transaction).
@@ -63,6 +63,139 @@ MIGRATIONS = [
             PRIMARY KEY(project_id, resource, record_id, model))""",
         """CREATE INDEX research_queries_project_created
             ON research_queries(project_id, created_at, query_id)""",
+    )),
+    (3, (
+        """CREATE TABLE research_method_cards (
+            method_card_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES research_projects(project_id),
+            data_json TEXT NOT NULL, UNIQUE(project_id, method_card_id))""",
+        """CREATE TABLE research_method_card_papers (
+            project_id TEXT NOT NULL, method_card_id TEXT NOT NULL, paper_version_id TEXT NOT NULL,
+            PRIMARY KEY(project_id, method_card_id, paper_version_id),
+            FOREIGN KEY(project_id, method_card_id) REFERENCES research_method_cards(project_id, method_card_id),
+            FOREIGN KEY(project_id, paper_version_id) REFERENCES research_paper_versions(project_id, paper_version_id))""",
+        """CREATE TABLE research_method_card_claims (
+            project_id TEXT NOT NULL, method_card_id TEXT NOT NULL, claim_id TEXT NOT NULL,
+            PRIMARY KEY(project_id, method_card_id, claim_id),
+            FOREIGN KEY(project_id, method_card_id) REFERENCES research_method_cards(project_id, method_card_id),
+            FOREIGN KEY(project_id, claim_id) REFERENCES research_claims(project_id, claim_id))""",
+        """CREATE TABLE research_experiments (
+            experiment_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES research_projects(project_id),
+            UNIQUE(project_id, experiment_id))""",
+        """CREATE TABLE research_spec_revisions (
+            project_id TEXT NOT NULL, experiment_id TEXT NOT NULL,
+            revision INTEGER NOT NULL CHECK(revision > 0), method_card_id TEXT,
+            spec_hash TEXT NOT NULL, data_json TEXT NOT NULL,
+            PRIMARY KEY(project_id, experiment_id, revision),
+            FOREIGN KEY(project_id, experiment_id) REFERENCES research_experiments(project_id, experiment_id),
+            FOREIGN KEY(project_id, method_card_id) REFERENCES research_method_cards(project_id, method_card_id))""",
+        """CREATE TABLE research_spec_claims (
+            project_id TEXT NOT NULL, experiment_id TEXT NOT NULL, revision INTEGER NOT NULL, claim_id TEXT NOT NULL,
+            PRIMARY KEY(project_id, experiment_id, revision, claim_id),
+            FOREIGN KEY(project_id, experiment_id, revision) REFERENCES research_spec_revisions(project_id, experiment_id, revision),
+            FOREIGN KEY(project_id, claim_id) REFERENCES research_claims(project_id, claim_id))""",
+        """CREATE TRIGGER research_spec_no_update BEFORE UPDATE ON research_spec_revisions
+            BEGIN SELECT RAISE(ABORT, 'experiment revisions are immutable'); END""",
+        """CREATE TRIGGER research_spec_no_delete BEFORE DELETE ON research_spec_revisions
+            BEGIN SELECT RAISE(ABORT, 'experiment revisions are immutable'); END""",
+    )),
+    (4, (
+        """CREATE TABLE research_step_results (
+            result_id TEXT PRIMARY KEY, project_id TEXT NOT NULL,
+            experiment_id TEXT NOT NULL, revision INTEGER NOT NULL,
+            sequence INTEGER NOT NULL CHECK(sequence > 0 AND sequence <= 1000),
+            data_json TEXT NOT NULL, UNIQUE(project_id, result_id),
+            UNIQUE(project_id, experiment_id, revision, sequence),
+            FOREIGN KEY(project_id, experiment_id, revision)
+                REFERENCES research_spec_revisions(project_id, experiment_id, revision))""",
+        """CREATE TABLE research_step_artifacts (
+            project_id TEXT NOT NULL, result_id TEXT NOT NULL, artifact_id TEXT NOT NULL,
+            PRIMARY KEY(project_id, result_id, artifact_id),
+            FOREIGN KEY(project_id, result_id) REFERENCES research_step_results(project_id, result_id),
+            FOREIGN KEY(project_id, artifact_id) REFERENCES research_artifacts(project_id, artifact_id))""",
+        """CREATE TABLE research_step_evidence (
+            project_id TEXT NOT NULL, result_id TEXT NOT NULL, evidence_id TEXT NOT NULL,
+            PRIMARY KEY(project_id, result_id, evidence_id),
+            FOREIGN KEY(project_id, result_id) REFERENCES research_step_results(project_id, result_id),
+            FOREIGN KEY(project_id, evidence_id) REFERENCES research_evidence(project_id, evidence_id))""",
+        """CREATE TABLE research_step_claims (
+            project_id TEXT NOT NULL, result_id TEXT NOT NULL, claim_id TEXT NOT NULL,
+            PRIMARY KEY(project_id, result_id, claim_id),
+            FOREIGN KEY(project_id, result_id) REFERENCES research_step_results(project_id, result_id),
+            FOREIGN KEY(project_id, claim_id) REFERENCES research_claims(project_id, claim_id))""",
+        """CREATE TRIGGER research_step_no_update BEFORE UPDATE ON research_step_results
+            BEGIN SELECT RAISE(ABORT, 'research step results are immutable'); END""",
+        """CREATE TRIGGER research_step_no_delete BEFORE DELETE ON research_step_results
+            BEGIN SELECT RAISE(ABORT, 'research step results are immutable'); END""",
+    )),
+    (5, (
+        """CREATE TABLE research_spec_artifacts (
+            project_id TEXT NOT NULL, experiment_id TEXT NOT NULL, revision INTEGER NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('environment','data','dependency_lock')), artifact_id TEXT NOT NULL,
+            PRIMARY KEY(project_id, experiment_id, revision, role, artifact_id),
+            FOREIGN KEY(project_id, experiment_id, revision)
+                REFERENCES research_spec_revisions(project_id, experiment_id, revision),
+            FOREIGN KEY(project_id, artifact_id) REFERENCES research_artifacts(project_id, artifact_id))""",
+    )),
+    (6, (
+        # The old UNIQUE constraint excluded the actual material. Rebuild the
+        # table with foreign keys enabled and preserve original IDs and row order.
+        """CREATE TABLE research_evidence_v6 (
+            evidence_id TEXT PRIMARY KEY, project_id TEXT NOT NULL,
+            paper_version_id TEXT NOT NULL, artifact_id TEXT NOT NULL,
+            page INTEGER NOT NULL CHECK(page > 0),
+            quote_sha256 TEXT NOT NULL, data_json TEXT NOT NULL,
+            UNIQUE(project_id, evidence_id),
+            UNIQUE(project_id, paper_version_id, artifact_id, page, quote_sha256),
+            FOREIGN KEY(project_id, paper_version_id) REFERENCES research_paper_versions(project_id, paper_version_id),
+            FOREIGN KEY(project_id, artifact_id) REFERENCES research_artifacts(project_id, artifact_id))""",
+        # On an invalid ID or digest the LEFT JOIN yields NULL, causing the
+        # NOT NULL constraint to abort the migration instead of dropping a row.
+        """INSERT INTO research_evidence_v6
+                (rowid, evidence_id, project_id, paper_version_id, artifact_id, page, quote_sha256, data_json)
+            SELECT e.rowid, e.evidence_id, e.project_id, e.paper_version_id, a.artifact_id,
+                   e.page, e.quote_sha256, e.data_json FROM research_evidence e
+            LEFT JOIN research_artifacts a ON a.project_id=e.project_id
+                AND a.artifact_id=json_extract(e.data_json, '$.artifact_id')
+                AND a.sha256=json_extract(e.data_json, '$.artifact_sha256')""",
+        # Stage only the two referencing link tables. Their original constraints
+        # validate every link again when it is attached to the new table.
+        "CREATE TEMP TABLE saved_claim_links AS SELECT * FROM research_claim_evidence",
+        "CREATE TEMP TABLE saved_step_links AS SELECT * FROM research_step_evidence",
+        "DELETE FROM research_claim_evidence",
+        "DELETE FROM research_step_evidence",
+        "DROP TABLE research_evidence",
+        "ALTER TABLE research_evidence_v6 RENAME TO research_evidence",
+        "INSERT INTO research_claim_evidence SELECT * FROM saved_claim_links",
+        "INSERT INTO research_step_evidence SELECT * FROM saved_step_links",
+        "DROP TABLE temp.saved_claim_links",
+        "DROP TABLE temp.saved_step_links",
+        "ALTER TABLE research_paper_reads RENAME TO research_unattributed_reads",
+        """CREATE TABLE research_paper_reads (
+            project_id TEXT NOT NULL, paper_version_id TEXT NOT NULL,
+            artifact_id TEXT NOT NULL, page INTEGER NOT NULL CHECK(page > 0),
+            PRIMARY KEY(project_id, paper_version_id, artifact_id, page),
+            FOREIGN KEY(project_id, paper_version_id) REFERENCES research_paper_versions(project_id, paper_version_id),
+            FOREIGN KEY(project_id, artifact_id) REFERENCES research_artifacts(project_id, artifact_id))""",
+        # Creating evidence always counted as a read of its precise material.
+        """INSERT INTO research_paper_reads
+            SELECT DISTINCT project_id, paper_version_id, artifact_id, page FROM research_evidence""",
+        # A text abstract has only one logical page. Page 1 of a promoted
+        # version without evidence cannot be safely attributed to either file.
+        """INSERT INTO research_paper_reads
+            SELECT r.project_id, r.paper_version_id, p.artifact_id, r.page
+            FROM research_unattributed_reads r
+            JOIN research_paper_versions p USING(project_id, paper_version_id)
+            LEFT JOIN research_artifacts a ON a.project_id=r.project_id
+                AND a.artifact_id=json_extract(p.data_json, '$.abstract_artifact_id')
+            WHERE p.artifact_id IS NOT NULL AND (
+                json_extract(p.data_json, '$.abstract_artifact_id') IS NULL
+                OR a.artifact_id=p.artifact_id
+                OR (r.page>1 AND json_extract(a.data_json, '$.media_type') LIKE 'text/%'))
+            ON CONFLICT(project_id, paper_version_id, artifact_id, page) DO NOTHING""",
+        """DELETE FROM research_unattributed_reads WHERE (project_id, paper_version_id, page) IN (
+            SELECT project_id, paper_version_id, page FROM research_paper_reads)""",
     )),
 ]
 

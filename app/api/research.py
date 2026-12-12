@@ -1,7 +1,7 @@
 """Local-user research foundation API. Project scoping is not authentication."""
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from app.research.errors import ResearchError
@@ -10,11 +10,15 @@ from app.research.models import (
     ResearchSearchRequest,
 )
 from app.research.service import ResearchService
+from app.research.protocols.models import ExperimentDraft, ExperimentRevisionCreate, MethodCardDraft
+from app.research.workflows.models import ResearchStepCreate
 
 router = APIRouter(prefix="/api/research", tags=["research"])
 Limit = Annotated[int, Query(ge=1, le=200)]
 Offset = Annotated[int, Query(ge=0, le=2**63 - 1)]
-Resource = Literal["artifacts", "papers", "evidence", "claims"]
+Resource = Literal["artifacts", "papers", "evidence", "claims", "method_cards"]
+Revision = Annotated[int, Query(ge=1, le=2**53 - 1)]
+RevisionPath = Annotated[int, Path(ge=1, le=2**53 - 1)]
 
 
 def get_service(request: Request) -> ResearchService:
@@ -128,6 +132,70 @@ async def search_project(project_id: str, body: ResearchSearchRequest, service: 
 @router.get("/projects/{project_id}/queries")
 def list_queries(project_id: str, service: Service, limit: Limit = 50, offset: Offset = 0):
     return {"items": service.repository.list_queries(project_id, limit, offset)}
+
+
+@router.post("/projects/{project_id}/method-cards", status_code=201)
+def create_method_card(project_id: str, body: MethodCardDraft, service: Service):
+    return service.repository.create_method_card(project_id, body)
+
+
+@router.post("/projects/{project_id}/protocols/validate")
+def validate_protocol(project_id: str, body: ExperimentDraft, service: Service):
+    return service.validate_protocol(project_id, body)
+
+
+@router.post("/projects/{project_id}/experiments", status_code=201)
+def create_experiment(project_id: str, body: ExperimentDraft, service: Service):
+    return service.create_experiment(project_id, body)
+
+
+@router.get("/projects/{project_id}/experiments")
+def list_experiments(project_id: str, service: Service, limit: Limit = 50, offset: Offset = 0):
+    return {"items": service.repository.list_experiments(project_id, limit, offset)}
+
+
+@router.post("/projects/{project_id}/experiments/{experiment_id}/revisions", status_code=201)
+def revise_experiment(project_id: str, experiment_id: str, body: ExperimentRevisionCreate, service: Service):
+    return service.revise_experiment(project_id, experiment_id, body)
+
+
+@router.get("/projects/{project_id}/experiments/{experiment_id}/revisions/{revision}")
+def get_experiment(project_id: str, experiment_id: str, revision: RevisionPath, service: Service):
+    return service.repository.get_experiment(project_id, experiment_id, revision)
+
+
+@router.get("/projects/{project_id}/experiments/{experiment_id}/diff")
+def diff_experiment(project_id: str, experiment_id: str, from_revision: Revision, to_revision: Revision, service: Service):
+    return service.diff_experiment(project_id, experiment_id, from_revision, to_revision)
+
+
+@router.get("/projects/{project_id}/experiments/{experiment_id}/revisions/{revision}/export")
+def export_protocol(project_id: str, experiment_id: str, revision: RevisionPath, service: Service):
+    return Response(service.export_protocol(project_id, experiment_id, revision), media_type="text/markdown",
+                    headers={"Content-Disposition": 'attachment; filename="experiment-protocol.md"'})
+
+
+@router.post("/projects/{project_id}/experiments/{experiment_id}/revisions/{revision}/steps", status_code=201)
+def record_research_step(project_id: str, experiment_id: str, revision: RevisionPath,
+                         body: ResearchStepCreate, service: Service):
+    return service.workflows.record_step(project_id, experiment_id, revision, body)
+
+
+@router.get("/projects/{project_id}/experiments/{experiment_id}/revisions/{revision}/steps")
+def list_research_steps(project_id: str, experiment_id: str, revision: RevisionPath,
+                        service: Service, limit: Limit = 50, offset: Offset = 0):
+    return {"items": service.repository.list_research_steps(project_id, experiment_id, revision, limit, offset)}
+
+
+@router.get("/projects/{project_id}/experiments/{experiment_id}/revisions/{revision}/checklist")
+def get_research_checklist(project_id: str, experiment_id: str, revision: RevisionPath, service: Service):
+    return service.workflows.get_checklist(project_id, experiment_id, revision)
+
+
+@router.get("/projects/{project_id}/experiments/{experiment_id}/revisions/{revision}/checklist/export")
+def export_research_checklist(project_id: str, experiment_id: str, revision: RevisionPath, service: Service):
+    return Response(service.workflows.export_checklist(project_id, experiment_id, revision), media_type="text/markdown",
+                    headers={"Content-Disposition": 'attachment; filename="reproduction-checklist.md"'})
 
 
 @router.get("/projects/{project_id}/{resource}")

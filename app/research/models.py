@@ -88,6 +88,8 @@ class PaperVersion(PaperImport):
     full_text_artifact_id: Identifier | None = None
     read_scope: Literal["metadata", "selected_pages"] = "metadata"
     read_pages: list[int] = Field(default_factory=list)
+    # A pre-v6 read may precede the promotion from abstract to full text.
+    unattributed_read_pages: list[int] = Field(default_factory=list)
 
 
 class ArxivImport(ResearchModel):

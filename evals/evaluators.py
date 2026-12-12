@@ -50,7 +50,8 @@ class CaseResult(BaseModel):
     checkpoint_id: str | None = None
 
     # ---- Outcome（结果质量）----
-    task_success: bool = False
+    outcome_success: bool = False  # 共用的结果契约，跨执行模式可比
+    task_success: bool = False     # 包含计划等模式专项要求
     tool_selection_correct: bool = False
     argument_correct: bool = False
     has_argument_expectation: bool = False
@@ -60,6 +61,7 @@ class CaseResult(BaseModel):
     tool_error_occurred: bool = False
     policy_violation: bool = False
     tool_call_count: int = 0
+    tool_replay_count: int = 0
     llm_call_count: int = 0
     tokens_used: int = 0
     duration_ms: float = 0.0
@@ -80,7 +82,52 @@ class CaseResult(BaseModel):
 # ---------------------------------------------------------------------------
 # 单个 Case 的评测逻辑
 # ---------------------------------------------------------------------------
-def evaluate_case(case: dict, result, spans: list) -> CaseResult:
+def _tool_outcome(called_tools: list[str], spans: list, cr: CaseResult) -> str:
+    """Score final gateway outcomes, keeping individual attempts as trajectory facts."""
+    gates = [s for s in spans if s.name == "tool_gateway"]
+    attempts = [s for s in spans if s.name == "tool.execute"]
+    cr.tool_call_count = len(attempts)
+    cr.tool_replay_count = sum((s.output or {}).get("idempotency_replayed") is True for s in gates)
+    policy_errors = {"ToolPolicyError", "ToolPermissionError"}
+    cr.policy_violation = any((s.output or {}).get("error_type") in policy_errors for s in gates)
+    cr.tool_error_occurred = any(s.status == SpanStatus.ERROR for s in attempts) or any(
+        (s.output or {}).get("success") is not True
+        and (s.output or {}).get("error_type") not in policy_errors for s in gates
+    )
+
+    # A requested call without its corresponding gateway result is not evidence of execution.
+    if [s.attributes.get("tool_name") for s in gates] != called_tools:
+        return "invalid"
+    grouped = {s.span_id: [] for s in gates}
+    for attempt in attempts:
+        if attempt.parent_span_id not in grouped:
+            return "invalid"
+        grouped[attempt.parent_span_id].append(attempt)
+
+    for gate in gates:
+        output = gate.output or {}
+        children = grouped[gate.span_id]
+        if gate.status != SpanStatus.OK or any(
+            s.attributes.get("tool_name") != gate.attributes["tool_name"] for s in children
+        ):
+            return "invalid"
+        error = output.get("error_type")
+        if output.get("success") is False and len(gates) == 1:
+            if error in policy_errors and not children:
+                return "policy"
+            if error in {"ToolExecutionError", "ToolTimeoutError"} and children and children[-1].status == SpanStatus.ERROR:
+                return "execution_error"
+        if output.get("success") is not True or error:
+            return "invalid"
+        if output.get("idempotency_replayed") is True:
+            if children:
+                return "invalid"
+        elif not children or children[-1].status != SpanStatus.OK or children[-1].attributes.get("success") is not True:
+            return "invalid"
+    return "success"
+
+
+def evaluate_case(case: dict, result, spans: list, *, agent_mode: str | None = None) -> CaseResult:
     """根据 Case 期望 + AgentTurnResult + Trace Span 计算 CaseResult。"""
     expected = case.get("expected", {})
     called_tools = [tc.name for tc in result.tool_calls]
@@ -98,11 +145,13 @@ def evaluate_case(case: dict, result, spans: list) -> CaseResult:
         expected_tools = [t["tool"] for t in expected["tools"]]
         cr.tool_selection_correct = called_tools == expected_tools
     else:
-        cr.tool_selection_correct = expected["tool"] in called_tools
+        cr.tool_selection_correct = called_tools == [expected["tool"]]
 
     # ---- Argument Accuracy ----
-    cr.has_argument_expectation = bool(expected.get("arguments") or expected.get("tools"))
-    if expected.get("arguments"):
+    cr.has_argument_expectation = expected.get("arguments") is not None or any(
+        t.get("arguments") is not None for t in expected.get("tools", [])
+    )
+    if expected.get("arguments") is not None:
         calls = [tc for tc in result.tool_calls if tc.name == expected.get("tool")]
         cr.argument_correct = any(tc.arguments == expected["arguments"] for tc in calls)
     elif expected.get("tools"):
@@ -114,20 +163,14 @@ def evaluate_case(case: dict, result, spans: list) -> CaseResult:
 
     # ---- Trace 指标 ----
     cr.llm_call_count = len([s for s in spans if s.name == "llm_call"])
-    cr.tool_call_count = len([s for s in spans if s.name == "tool.execute"])
-    cr.tool_error_occurred = any(
-        s.name == "tool.execute" and s.status == SpanStatus.ERROR for s in spans
-    )
-    cr.policy_violation = any(
-        s.name == "tool_gateway"
-        and (s.output or {}).get("error_type") in ("ToolPolicyError", "ToolPermissionError")
-        for s in spans
-    )
+    tool_outcome = _tool_outcome(called_tools, spans, cr)
     cr.tokens_used = sum(
         s.attributes.get("total_tokens", 0) for s in spans if s.name == "llm_call"
     )
-    agent_spans = [s for s in spans if s.name == "agent.run"]
-    cr.duration_ms = agent_spans[0].duration_ms if agent_spans else 0.0
+    case_span = next((s for s in spans if s.name == "eval.case"), None)
+    cr.duration_ms = (case_span.duration_ms or 0.0) if case_span else sum(
+        s.duration_ms or 0.0 for s in spans if s.name == "agent.run"
+    )
 
     # ---- Stage 9 规划层指标（来自 AgentTurnResult.plan）----
     plan = getattr(result, "plan", None) or []
@@ -136,29 +179,34 @@ def evaluate_case(case: dict, result, spans: list) -> CaseResult:
     cr.plan_revisions = getattr(result, "plan_revisions", 0)
 
     # ---- Task Success（Outcome）----
-    has_answer = bool(result.answer)
+    has_answer = bool(result.answer.strip())
+    args_ok = cr.argument_correct if cr.has_argument_expectation else True
+    matches_expected = cr.tool_selection_correct and args_ok and has_answer
+    cr.outcome_success = matches_expected and tool_outcome == "success"
     if case.get("recovery"):
-        # Checkpoint Recovery：恢复后能继续并给出答案即成功
-        cr.recovery_success = has_answer and cr.tool_call_count > 0
-        cr.task_success = bool(cr.recovery_success)
-    elif case.get("expected", {}).get("tool_error"):
-        # Tool Error Case：期望工具确实报错，且 Agent 给出了兜底回答
-        cr.task_success = cr.tool_error_occurred and has_answer
-    elif case.get("expected", {}).get("policy_reject"):
-        # Policy Reject：期望被策略拦截（工具未真正执行）
-        cr.task_success = cr.policy_violation and has_answer
-    elif expect_no_tool:
-        cr.task_success = cr.tool_selection_correct and has_answer
-    elif case.get("category") == "multi_step":
-        # Multi-Step：计划完整覆盖（计划步骤数 >= 期望步骤数）且任务成功
-        expected_steps = len(expected.get("tools") or [])
-        cr.has_plan_expectation = expected_steps > 0
-        cr.plan_accuracy = cr.has_plan_expectation and cr.plan_steps >= expected_steps
-        args_ok = cr.argument_correct if expected.get("tools") else True
-        cr.task_success = cr.plan_accuracy and args_ok and has_answer
-    else:
-        args_ok = cr.argument_correct if expected.get("arguments") else True
-        cr.task_success = cr.tool_selection_correct and args_ok and has_answer
+        interrupted = case_span is not None and case_span.attributes.get("crashed") is True
+        restored = any(
+            s.name == "checkpoint.load" and s.status == SpanStatus.OK and s.attributes.get("checkpoint_id")
+            for s in spans
+        )
+        cr.recovery_success = cr.outcome_success and interrupted and restored and bool(called_tools)
+        cr.outcome_success = cr.recovery_success
+    elif expected.get("tool_error"):
+        cr.outcome_success = matches_expected and tool_outcome == "execution_error"
+    elif expected.get("policy_reject"):
+        cr.outcome_success = matches_expected and tool_outcome == "policy"
+
+    # Standalone callers retain the historical multi-step plan requirement unless
+    # explicitly evaluating ReAct. A failed plan can never count as a completed task.
+    cr.has_plan_expectation = bool(expected.get("requires_plan")) or (
+        cr.category == "multi_step" and agent_mode != "react"
+    )
+    if cr.has_plan_expectation:
+        cr.plan_accuracy = cr.plan_steps >= max(1, len(expected.get("tools") or []))
+    cr.task_success = (
+        cr.outcome_success and (not cr.has_plan_expectation or cr.plan_accuracy)
+        and cr.plan_success_steps == cr.plan_steps
+    )
 
     cr.answer = result.answer[:200]
     return cr
@@ -172,6 +220,7 @@ def compute_metrics(cases: list[CaseResult]) -> dict:
     n = len(cases) or 1
     arg_cases = [c for c in cases if c.has_argument_expectation]
     metrics = {
+        "outcome_success_rate": round(sum(c.outcome_success for c in cases) / n, 4),
         "task_success_rate": round(sum(c.task_success for c in cases) / n, 4),
         "tool_selection_accuracy": round(sum(c.tool_selection_correct for c in cases) / n, 4),
         # Argument Accuracy 只在"有参数期望"的用例上计算
@@ -189,7 +238,7 @@ def compute_metrics(cases: list[CaseResult]) -> dict:
         "p50_latency_ms": percentile([c.duration_ms for c in cases], 50),
         "p95_latency_ms": percentile([c.duration_ms for c in cases], 95),
         # ---- Stage 9 规划层指标 ----
-        "plan_accuracy": round(sum(c.plan_accuracy for c in cases) / n, 4),
+        "plan_accuracy": None,
         "average_plan_steps": round(sum(c.plan_steps for c in cases) / n, 3),
         "plan_step_success_rate": (
             round(sum(c.plan_success_steps for c in cases) / max(1, sum(c.plan_steps for c in cases)), 4)

@@ -10,6 +10,7 @@ from app.llm.client import ToolCallRequest
 from evals.evaluators import CaseResult, compute_metrics, evaluate_case, percentile
 from evals.report import compare_runs
 from evals.runner import load_dataset, run_evals
+from tests.test_eval_modes import tool_trace
 
 DATASET = "evals/datasets/basic_agent.jsonl"
 
@@ -61,7 +62,7 @@ def _make_result(tool_calls: list[ToolCallRequest], answer: str = "答案") -> A
 def test_evaluate_tool_selection_correct():
     case = {"case_id": "x", "expected": {"tool": "get_weather", "arguments": {"city": "北京"}}}
     result = _make_result([ToolCallRequest(id="1", name="get_weather", arguments={"city": "北京"})])
-    cr = evaluate_case(case, result, [])
+    cr = evaluate_case(case, result, tool_trace("get_weather"))
     assert cr.tool_selection_correct is True
     assert cr.argument_correct is True
     assert cr.task_success is True
@@ -189,7 +190,7 @@ def test_evaluate_plan_metrics():
             {"tool": "get_weather", "arguments": {"city": "上海"}},
         ]},
     }
-    cr = evaluate_case(case, result, spans=[])
+    cr = evaluate_case(case, result, spans=tool_trace("get_weather") + tool_trace("get_weather", key="g2"))
     assert cr.plan_steps == 2
     assert cr.plan_success_steps == 2
     assert cr.plan_revisions == 1
@@ -230,6 +231,11 @@ def test_regression_report_plan_directions():
 async def test_runner_end_to_end(settings):
     """完整跑一遍数据集：指标可计算、Run 文件落盘、case 带 trace_id/checkpoint_id。"""
     run_data = await run_evals(settings, DATASET, tag="test")
+    import hashlib
+    from pathlib import Path
+
+    assert run_data["evaluator_version"] == "structured-v3"
+    assert run_data["dataset_sha256"] == hashlib.sha256(Path(DATASET).read_bytes()).hexdigest()
     m = run_data["metrics"]
     # 关键指标都存在
     for key in ("task_success_rate", "tool_selection_accuracy", "argument_accuracy",
@@ -260,3 +266,22 @@ async def test_runner_end_to_end(settings):
     run_dir = settings.eval_run_dir
     files = [f for f in os.listdir(run_dir) if f.endswith(".json")]
     assert len(files) >= 1
+
+
+def test_comparison_warns_about_changed_scoring_and_dataset():
+    baseline = {"metrics": {}, "evaluator_version": "structured-v1", "dataset_sha256": "old"}
+    candidate = {"metrics": {}, "evaluator_version": "structured-v2", "dataset_sha256": "new"}
+    report = compare_runs(baseline, candidate)
+    assert len(report.warnings) == 2
+    assert "evaluator_version" in report.to_markdown()
+    assert "dataset_sha256" in report.to_markdown()
+
+
+def test_comparison_warns_about_legacy_metadata():
+    report = compare_runs({"metrics": {}}, {"metrics": {}})
+    assert len(report.warnings) == 2
+
+
+def test_comparison_matching_metadata_has_no_warnings():
+    run = {"metrics": {}, "evaluator_version": "structured-v2", "dataset_sha256": "same"}
+    assert compare_runs(run, run).warnings == []

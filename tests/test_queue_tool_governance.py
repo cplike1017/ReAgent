@@ -10,7 +10,7 @@ from app.agent.state import AgentState
 from app.checkpoint.repository import SQLiteCheckpointRepository
 from app.llm.client import LLMResponse, ToolCallRequest
 from app.queue.consumer import process_job
-from app.queue.models import Job, JobStatus, StreamDelivery
+from app.queue.models import Job, JobStatus
 from app.queue.producer import RedisJobQueue
 from app.session.repository import SQLiteSessionRepository
 from app.tools.registry import ToolDefinition, ToolRegistry
@@ -197,9 +197,10 @@ async def test_claimed_delivery_recovers_done_even_on_first_attempt(
                                  step=0, state=state.model_dump(mode="json"))
     await governance_queue.enqueue(submitted)
     delivery = await governance_queue.pop(consumer_name="crashed_worker", timeout=0.1)
-    running, started = await governance_queue.start(delivery)
+    _, started = await governance_queue.start(delivery)
     assert started
-    claimed = StreamDelivery(delivery.message_id, running, "replacement_worker", claimed=True)
+    claimed, = await governance_queue.claim_stale(consumer_name="replacement_worker", min_idle_ms=0)
+    assert claimed.message_id == delivery.message_id
     try:
         done = await process_job(governance_queue, factory, claimed)
         assert done.status == JobStatus.SUCCEEDED

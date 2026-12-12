@@ -92,7 +92,7 @@ EMBEDDING_MODEL=your-embedding-model
 
 ### 4. 试用科研基础功能（可选）
 
-ReAgent 的方向是保留通用 Agent 能力，并增加可复用的强化学习科研工具与工作流；研究问题、算法和环境由用户任务决定。按照 [RL 科研助手改进计划](docs/rl-research-assistant-improvement-plan.md)，目前已落地 M0/R01 的通用数据与证据基础，以及 M1 的 Web Agent 工具接入切片；完整自主科研工作流仍在后续阶段。
+ReAgent 的方向是保留通用 Agent 能力，并增加可复用的强化学习科研工具与工作流；研究问题、算法和环境由用户任务决定。按照 [RL 科研助手改进计划](docs/rl-research-assistant-improvement-plan.md)，目前支持版本化文献、可追溯证据、实验协议草稿、复现清单和静态参数检查。
 
 以下 PPO 离线样例只用于演示和验收上述基础能力，不限定产品支持范围：
 
@@ -102,9 +102,13 @@ python -m demos.research_foundation_demo --output data/research-demo
 
 输出包含 `report.md`、SQLite 数据库、来源文件、资料快照与校验清单。重复运行请更换输出目录。查看 [示例报告](docs/examples/ppo-research-foundation-report.md)。
 
-在 `.env` 设置 `RESEARCH_ENABLED=true` 后重启 API；入口为 `/api/research/projects`，Swagger 文档在 `/docs`。同一开关为 Web 聊天注册 18 个 `research_*` 工具，共享项目、查询与证据数据。`GET /api/research/literature/arxiv/search` 返回明确版本、摘要、日期和分类；摘要与受限 PDF 全文分别通过 `/papers/import/arxiv` 和 `/papers/import/arxiv/full-text` 导入。`POST /projects/{project_id}/search` 在项目已保存记录内组合词法与 embedding 排序，并把查询历史持久化；embedding 失败会明确降级，不影响词法结果。项目资料可通过 `/exports/comparison.csv` 和 `/exports/references.bib` 导出确定性比较矩阵与精确版本引用。Web 的 Research 工作区提供项目列表、Library、Evidence Inspector、导出入口和可重试的精确 arXiv 导入。科研 API 和 Web 直连工具无需 Redis，当前面向本地单用户；Redis Worker 尚未接入这组工具。
+在 `.env` 设置 `RESEARCH_ENABLED=true` 后重启 API；入口为 `/api/research/projects`，Swagger 文档在 `/docs`。同一开关为 Web 聊天注册 30 个 `research_*` 工具，共享项目、查询、证据、协议草稿与交接记录。`GET /api/research/literature/arxiv/search` 返回明确版本、摘要、日期和分类；摘要与受限 PDF 全文分别通过 `/papers/import/arxiv` 和 `/papers/import/arxiv/full-text` 导入。`POST /projects/{project_id}/search` 在项目已保存记录内组合词法与 embedding 排序，并把查询历史持久化；embedding 失败会明确降级，不影响词法结果。项目资料可通过 `/exports/comparison.csv` 和 `/exports/references.bib` 导出确定性比较矩阵与精确版本引用。Web 的 Research 工作区提供项目列表、Library、Evidence Inspector、导出入口和可重试的精确 arXiv 导入。科研 API 和 Web 直连工具无需 Redis，当前面向本地单用户；Redis Worker 尚未接入这组工具。
 
-当前验证的是资料归档、结构化 arXiv 元数据、摘要/受控 PDF 快照、页级摘录定位和 Agent 工具链路；报告中的主张保持 `unverified`。运行 `python -m demos.research_tools_demo --output data/research-tools-demo` 可生成非 PPO 主题的离线对话、报告和 Trace；该样例使用脚本模型与合成资料，不是模型自主科研评测。保存 PDF 只证明全文文件已归档；只有 `research_read_page` 返回过的页才进入读取覆盖，系统不做 OCR，也不声称自动读完或核验全文。通用实验协议管理、多 seed 统计和训练后端适配将在后续阶段实现。配置、请求示例、备份与限制见 [科研基础使用说明](docs/rl-research-foundation.md)。
+[R04 方法卡与实验协议](docs/research-protocols.md)支持来源关联、不完整草稿、确定性缺项/冲突检查、预算估算、不可变 revision、版本差异和 Markdown 导出。[M2 科研交接与复现清单](docs/research-workflows.md)将阶段证据绑定到精确协议版本，支持失败/过期依赖检查，并提供复现审查和实验设计 Skill。协议检查或阶段记录不代表科学核验或训练授权；尚无训练执行能力。M1 未完成的五项验收任务保留在[研究路线图](docs/rl-research-assistant-improvement-plan.md)。
+
+[SB3 2.7.0 参数检查与资料指纹](docs/research-backends.md)支持 PPO、DQN 的静态子集。V2.1 的[科研数据库 v6 迁移](docs/research-provenance-v21.md)将同版本的摘要和全文分别记录，升级前请备份 SQLite 和资料快照。旧协议哈希保留，环境/data/依赖锁绑定由服务端校验，资料损坏会阻断当前复现清单。仍不执行训练或证明科学结论。
+
+当前验证的是资料归档、结构化 arXiv 元数据、摘要/受控 PDF 快照、页级摘录定位和 Agent 工具链路；报告中的主张保持 `unverified`。运行 `python -m demos.research_tools_demo --output data/research-tools-demo` 可生成非 PPO 主题的离线对话、报告和 Trace；该样例使用脚本模型与合成资料，不是模型自主科研评测。保存 PDF 只证明全文文件已归档；读取原文或保存经定位的证据才会记录对应资料的已读页，系统不做 OCR，也不声称自动读完或核验全文。不可变实验协议与静态后端子集已支持；多 seed 统计和真实训练后端执行将在后续阶段实现。配置、请求示例、备份与限制见 [科研基础使用说明](docs/rl-research-foundation.md)。
 
 固定证据工程门槛可用 `python -m evals.research_evidence_acceptance --output evals/runs/research-evidence-v1` 运行。它生成 10 份明确标注为 synthetic 的资料、30 条逐字定位的 Claim、SQLite、Artifact、报告和 manifest，并验证重复导入、哈希、定位重开及 `unverified` 状态；全程不调用模型或训练。该数据集只验证工程契约，不评估真实论文语义或模型科研能力。
 
@@ -280,6 +284,12 @@ python -m demos.stage4_demo  # 需要 Redis
 python -m evals.runner
 python -m evals.runner --compare evals/runs/<baseline>.json
 ```
+
+### V2.1 回归验收
+
+使用全新输出目录运行 `python -m evals.runner --offline-both --output evals/runs/local-pair`。ReAct 和 Plan 分别使用隔离的数据库、Stub 和本地天气，失败任务会保留报告且命令以非零状态退出。[评测说明](docs/evaluation-v21.md)介绍 `structured-v3` 对工具网关、计划质量、中断恢复以及版本兼容性的判断。
+
+安装依赖后运行 `python -m pytest -q`。GitHub Actions 另提供 Redis 7.4，在真实消费组上运行交接测试。相同幂等键对应不同聊天内容、显式会话或用户时返回 409。API 和所有 Worker 需一并升级。工具超时或崩溃后，在 Settings 展开[工具结果核对](docs/hitl-tool-governance.md)，按外部回执处理，系统不会自动重做不确定的写操作。
 
 ## 安全与运行边界
 

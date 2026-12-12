@@ -1861,3 +1861,11 @@ body[data-primary-view]:not([data-primary-view="chat"]) .workspace { grid-templa
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
 }
+
+#invocation-review { margin: 12px 16px; padding: 12px; border: 1px solid var(--border-strong); border-radius: 10px; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+#invocation-review summary { cursor: pointer; font-weight: 600; }
+#invocation-review p, #invocation-review code { color: var(--text-secondary); margin: 6px 0; font-size: 12px; }
+#invocation-review .review-options { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#invocation-review article { padding: 12px 0; border-top: 1px solid var(--border-subtle); }
+#invocation-review form { display: grid; gap: 8px; margin-top: 10px; }
+#invocation-review input:not([type=checkbox]), #invocation-review select { width: 100%; min-width: 0; padding: 8px; background: var(--bg-surface); color: var(--text-primary); border: 1px solid var(--border-strong); border-radius: 6px; }

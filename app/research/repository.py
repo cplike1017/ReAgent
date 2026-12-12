@@ -6,19 +6,26 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from app.research.errors import ResearchConflict, ResearchNotFound
+from app.research.errors import ResearchConflict, ResearchError, ResearchNotFound
 from app.research.migrations import apply_migrations
 from app.research.models import (
     Artifact, Claim, ClaimCreate, EvidenceSpan, PaperImport, PaperVersion,
     ProjectCreate, ResearchProject, ResearchQueryRecord,
 )
 from app.session.repository import sqlite_path_from_url, utc_now
+from app.research.protocols.checker import content_hash, method_card_gaps, validate_protocol
+from app.research.protocols.models import (
+    ExperimentDraft, ExperimentRevisionCreate, ExperimentSpec, MethodCard, MethodCardDraft,
+    ProtocolArtifactSnapshot,
+)
+from app.research.workflows.models import MAX_RESULTS, ResearchStepResult
 
 RESOURCES = {
     "artifacts": ("research_artifacts", "artifact_id", Artifact),
     "papers": ("research_paper_versions", "paper_version_id", PaperVersion),
     "evidence": ("research_evidence", "evidence_id", EvidenceSpan),
     "claims": ("research_claims", "claim_id", Claim),
+    "method_cards": ("research_method_cards", "method_card_id", MethodCard),
 }
 
 
@@ -88,7 +95,13 @@ class SQLiteResearchRepository:
         record = RESOURCES[kind][2].model_validate_json(row["data_json"])
         if kind == "papers":
             record.read_pages = [item[0] for item in self._conn.execute(
-                "SELECT page FROM research_paper_reads WHERE project_id=? AND paper_version_id=? ORDER BY page",
+                """SELECT page FROM research_paper_reads
+                   WHERE project_id=? AND paper_version_id=? AND artifact_id=? ORDER BY page""",
+                (record.project_id, record.paper_version_id, record.artifact_id),
+            )]
+            record.unattributed_read_pages = [item[0] for item in self._conn.execute(
+                """SELECT page FROM research_unattributed_reads
+                   WHERE project_id=? AND paper_version_id=? ORDER BY page""",
                 (record.project_id, record.paper_version_id),
             )]
             record.read_scope = "selected_pages" if record.read_pages else "metadata"
@@ -208,17 +221,27 @@ class SQLiteResearchRepository:
             current.artifact_id = artifact_id
             current.full_text_artifact_id = artifact_id
             current.content_scope = "full_text"
+            current.read_pages = []
+            current.read_scope = "metadata"
             self._conn.execute(
                 "UPDATE research_paper_versions SET artifact_id=?, data_json=? WHERE paper_version_id=?",
                 (artifact_id, current.model_dump_json(), paper_version_id),
             )
             return current
 
-    def record_read(self, project_id: str, paper_version_id: str, page: int):
+    def _insert_read(self, project_id: str, paper_version_id: str, artifact_id: str, page: int):
+        self._conn.execute(
+            """INSERT INTO research_paper_reads (project_id, paper_version_id, artifact_id, page)
+               VALUES (?, ?, ?, ?) ON CONFLICT(project_id, paper_version_id, artifact_id, page) DO NOTHING""",
+            (project_id, paper_version_id, artifact_id, page),
+        )
+
+    def record_read(self, project_id: str, paper_version_id: str, artifact_id: str, page: int):
         with self._write():
-            self.get(project_id, "papers", paper_version_id)
-            self._conn.execute("INSERT OR IGNORE INTO research_paper_reads VALUES (?, ?, ?)",
-                               (project_id, paper_version_id, page))
+            paper = self.get(project_id, "papers", paper_version_id)
+            if paper.artifact_id != artifact_id:
+                raise ResearchConflict("读取期间论文资料已变化，请重新读取当前资料")
+            self._insert_read(project_id, paper_version_id, artifact_id, page)
 
     def save_evidence(self, record: EvidenceSpan) -> EvidenceSpan:
         with self._write():
@@ -227,17 +250,16 @@ class SQLiteResearchRepository:
                 raise ResearchConflict("证据与论文绑定的资料不一致")
             row = self._conn.execute(
                 """SELECT data_json FROM research_evidence
-                   WHERE project_id=? AND paper_version_id=? AND page=? AND quote_sha256=?""",
-                (record.project_id, record.paper_version_id, record.page, record.quote_sha256),
+                   WHERE project_id=? AND paper_version_id=? AND artifact_id=? AND page=? AND quote_sha256=?""",
+                (record.project_id, record.paper_version_id, record.artifact_id, record.page, record.quote_sha256),
             ).fetchone()
             if row is not None:
                 return self._decode("evidence", row)
-            self._conn.execute("INSERT INTO research_evidence VALUES (?, ?, ?, ?, ?, ?)", (
-                record.evidence_id, record.project_id, record.paper_version_id,
+            self._conn.execute("INSERT INTO research_evidence VALUES (?, ?, ?, ?, ?, ?, ?)", (
+                record.evidence_id, record.project_id, record.paper_version_id, record.artifact_id,
                 record.page, record.quote_sha256, record.model_dump_json(),
             ))
-            self._conn.execute("INSERT OR IGNORE INTO research_paper_reads VALUES (?, ?, ?)",
-                               (record.project_id, record.paper_version_id, record.page))
+            self._insert_read(record.project_id, record.paper_version_id, record.artifact_id, record.page)
         return record
 
     def create_claim(self, project_id: str, request: ClaimCreate) -> Claim:
@@ -253,6 +275,156 @@ class SQLiteResearchRepository:
                 self._conn.execute("INSERT INTO research_claim_evidence VALUES (?, ?, ?, ?)",
                                    (project_id, record.claim_id, link.evidence_id, link.relation))
         return record
+
+    def create_method_card(self, project_id: str, draft: MethodCardDraft) -> MethodCard:
+        record = MethodCard(
+            **draft.model_dump(), project_id=project_id, method_card_id=new_id("method"),
+            content_hash=content_hash(draft), missing_fields=method_card_gaps(draft), created_at=utc_now(),
+        )
+        with self._write():
+            self.get_project(project_id)
+            for paper_id in draft.paper_version_ids:
+                self.get(project_id, "papers", paper_id)
+            for claim_id in draft.claim_ids:
+                self.get(project_id, "claims", claim_id)
+            self._conn.execute("INSERT INTO research_method_cards VALUES (?, ?, ?)",
+                               (record.method_card_id, project_id, record.model_dump_json()))
+            for paper_id in sorted(set(draft.paper_version_ids)):
+                self._conn.execute("INSERT INTO research_method_card_papers VALUES (?, ?, ?)",
+                                   (project_id, record.method_card_id, paper_id))
+            for claim_id in sorted(set(draft.claim_ids)):
+                self._conn.execute("INSERT INTO research_method_card_claims VALUES (?, ?, ?)",
+                                   (project_id, record.method_card_id, claim_id))
+        return record
+
+    def _prepare_protocol(self, project_id: str, draft: ExperimentDraft, artifact_store):
+        self.get_project(project_id)
+        if draft.method_card_id:
+            self.get(project_id, "method_cards", draft.method_card_id)
+        for claim_id in draft.hypothesis.rationale_claim_ids:
+            self.get(project_id, "claims", claim_id)
+        snapshots = []
+        for binding in sorted(draft.artifact_bindings, key=lambda item: (item.role, item.artifact_id)):
+            artifact = self.get(project_id, "artifacts", binding.artifact_id)
+            if artifact_store is None:
+                raise ResearchError("绑定协议资料必须提供 ArtifactStore 以校验文件完整性")
+            artifact_store.verified_path(artifact)
+            snapshots.append(ProtocolArtifactSnapshot(**binding.model_dump(), sha256=artifact.sha256,
+                                                      size_bytes=artifact.size_bytes))
+        return validate_protocol(draft, snapshots), snapshots
+
+    def validate_protocol(self, project_id: str, draft: ExperimentDraft, *, artifact_store=None):
+        with self._lock:
+            return self._prepare_protocol(project_id, draft, artifact_store)[0]
+
+    def _insert_spec(self, project_id: str, experiment_id: str, revision: int,
+                     draft: ExperimentDraft, artifact_store=None) -> ExperimentSpec:
+        # Caller owns BEGIN IMMEDIATE: references, CAS and insert are one transaction.
+        validation, snapshots = self._prepare_protocol(project_id, draft, artifact_store)
+        hash_version = 2 if draft.backend or draft.artifact_bindings else 1
+        record = ExperimentSpec(
+            project_id=project_id, experiment_id=experiment_id, revision=revision,
+            spec_hash=content_hash(draft, snapshots, version=hash_version), draft=draft,
+            hash_version=hash_version, artifact_snapshots=snapshots,
+            validation=validation, created_at=utc_now(),
+        )
+        self._conn.execute("INSERT INTO research_spec_revisions VALUES (?, ?, ?, ?, ?, ?)", (
+            project_id, experiment_id, revision, draft.method_card_id, record.spec_hash, record.model_dump_json(),
+        ))
+        for claim_id in sorted(set(draft.hypothesis.rationale_claim_ids)):
+            self._conn.execute("INSERT INTO research_spec_claims VALUES (?, ?, ?, ?)",
+                               (project_id, experiment_id, revision, claim_id))
+        for snapshot in snapshots:
+            self._conn.execute("INSERT INTO research_spec_artifacts VALUES (?, ?, ?, ?, ?)",
+                               (project_id, experiment_id, revision, snapshot.role, snapshot.artifact_id))
+        return record
+
+    def create_experiment(self, project_id: str, draft: ExperimentDraft, *, artifact_store=None) -> ExperimentSpec:
+        with self._write():
+            self.get_project(project_id)
+            experiment_id = new_id("experiment")
+            self._conn.execute("INSERT INTO research_experiments VALUES (?, ?)", (experiment_id, project_id))
+            return self._insert_spec(project_id, experiment_id, 1, draft, artifact_store)
+
+    def revise_experiment(self, project_id: str, experiment_id: str,
+                          request: ExperimentRevisionCreate, *, artifact_store=None) -> ExperimentSpec:
+        with self._write():
+            row = self._conn.execute(
+                "SELECT MAX(revision) FROM research_spec_revisions WHERE project_id=? AND experiment_id=?",
+                (project_id, experiment_id),
+            ).fetchone()
+            if row[0] is None:
+                raise ResearchNotFound()
+            if row[0] != request.expected_revision:
+                raise ResearchConflict("协议版本已变化；请重新读取最新 revision 后提交完整草稿")
+            return self._insert_spec(project_id, experiment_id, row[0] + 1, request.draft, artifact_store)
+
+    def get_experiment(self, project_id: str, experiment_id: str, revision: int) -> ExperimentSpec:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT data_json FROM research_spec_revisions WHERE project_id=? AND experiment_id=? AND revision=?",
+                (project_id, experiment_id, revision),
+            ).fetchone()
+            if row is None:
+                raise ResearchNotFound()
+            return ExperimentSpec.model_validate_json(row["data_json"])
+
+    def list_experiments(self, project_id: str, limit: int = 50, offset: int = 0) -> list[ExperimentSpec]:
+        with self._lock:
+            self.get_project(project_id)
+            rows = self._conn.execute(
+                """SELECT r.data_json FROM research_spec_revisions r WHERE r.project_id=?
+                   AND r.revision=(SELECT MAX(s.revision) FROM research_spec_revisions s
+                       WHERE s.project_id=r.project_id AND s.experiment_id=r.experiment_id)
+                   ORDER BY r.rowid LIMIT ? OFFSET ?""", (project_id, limit, offset),
+            ).fetchall()
+            return [ExperimentSpec.model_validate_json(row["data_json"]) for row in rows]
+
+    def list_research_steps(self, project_id: str, experiment_id: str, revision: int,
+                            limit: int = 50, offset: int = 0) -> list[ResearchStepResult]:
+        with self._lock:
+            self.get_experiment(project_id, experiment_id, revision)
+            rows = self._conn.execute(
+                """SELECT data_json FROM research_step_results
+                   WHERE project_id=? AND experiment_id=? AND revision=?
+                   ORDER BY sequence LIMIT ? OFFSET ?""",
+                (project_id, experiment_id, revision, limit, offset),
+            ).fetchall()
+            return [ResearchStepResult.model_validate_json(row["data_json"]) for row in rows]
+
+    def research_step_snapshot(self, project_id: str, experiment_id: str, revision: int):
+        with self._lock:
+            # Immutable protocol + one SELECT for the bounded ledger give a stable
+            # logical snapshot, including when another connection appends afterwards.
+            spec = self.get_experiment(project_id, experiment_id, revision)
+            records = self.list_research_steps(project_id, experiment_id, revision, MAX_RESULTS)
+            return spec, records
+
+    def append_research_step(self, project_id: str, experiment_id: str, revision: int,
+                             expected_sequence: int, build_result) -> ResearchStepResult:
+        with self._write():
+            spec, records = self.research_step_snapshot(project_id, experiment_id, revision)
+            if expected_sequence != len(records):
+                raise ResearchConflict("交接序列已变化；请读取最新清单后重新核对并提交")
+            if len(records) >= MAX_RESULTS:
+                raise ResearchError("该协议版本已达到 1000 条交接记录上限")
+            # Build/check source bindings and dependency snapshots under the same
+            # write transaction as CAS; only caller-owned WorkflowService supplies it.
+            record = build_result(spec, records)
+            self._conn.execute("INSERT INTO research_step_results VALUES (?, ?, ?, ?, ?, ?)", (
+                record.result_id, project_id, experiment_id, revision,
+                record.sequence, record.model_dump_json(),
+            ))
+            for snapshot in record.artifact_snapshots:
+                self._conn.execute("INSERT INTO research_step_artifacts VALUES (?, ?, ?)",
+                                   (project_id, record.result_id, snapshot.artifact_id))
+            for evidence_id in record.evidence_ids:
+                self._conn.execute("INSERT INTO research_step_evidence VALUES (?, ?, ?)",
+                                   (project_id, record.result_id, evidence_id))
+            for claim_id in record.claim_ids:
+                self._conn.execute("INSERT INTO research_step_claims VALUES (?, ?, ?)",
+                                   (project_id, record.result_id, claim_id))
+            return record
 
     def save_query(self, record: ResearchQueryRecord) -> ResearchQueryRecord:
         with self._write():

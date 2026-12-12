@@ -360,6 +360,8 @@ def test_pdf_evidence_keeps_physical_page(research_client, research_settings):
 
 
 def test_migrations_preserve_legacy_data_and_reapply_safely(research_settings):
+    from app.research.migrations import MIGRATIONS
+
     path = research_settings.database_url.removeprefix("sqlite:///")
     with sqlite3.connect(path) as conn:
         conn.execute("CREATE TABLE legacy_record (value TEXT)")
@@ -369,7 +371,9 @@ def test_migrations_preserve_legacy_data_and_reapply_safely(research_settings):
             assert client.get("/api/research/projects").status_code == 200
     with sqlite3.connect(path) as conn:
         assert conn.execute("SELECT * FROM legacy_record").fetchall() == [("keep me",)]
-        assert conn.execute("SELECT version FROM research_schema_migrations").fetchall() == [(1,), (2,)]
+        assert conn.execute("SELECT version FROM research_schema_migrations ORDER BY version").fetchall() == [
+            (version,) for version, _ in MIGRATIONS
+        ]
 
 
 def test_failed_migration_rolls_back_schema_and_version(monkeypatch):
@@ -377,12 +381,13 @@ def test_failed_migration_rolls_back_schema_and_version(monkeypatch):
 
     with sqlite3.connect(":memory:") as conn:
         migrations.apply_migrations(conn)
-        monkeypatch.setattr(migrations, "MIGRATIONS", migrations.MIGRATIONS + [(3, (
+        applied = [(version,) for version, _ in migrations.MIGRATIONS]
+        monkeypatch.setattr(migrations, "MIGRATIONS", migrations.MIGRATIONS + [(applied[-1][0] + 1, (
             "CREATE TABLE research_partial (value TEXT)", "INVALID SQL",
         ))])
         with pytest.raises(sqlite3.OperationalError):
             migrations.apply_migrations(conn)
-        assert conn.execute("SELECT version FROM research_schema_migrations").fetchall() == [(1,), (2,)]
+        assert conn.execute("SELECT version FROM research_schema_migrations ORDER BY version").fetchall() == applied
         assert not conn.execute("SELECT name FROM sqlite_master WHERE name='research_partial'").fetchall()
 
 
@@ -400,6 +405,7 @@ def test_unknown_migration_version_refuses_modification():
 
 
 def test_separate_connections_deduplicate_imports_and_enforce_project_foreign_keys(research_settings):
+    from app.research.artifacts import ArtifactStore
     from app.research.models import PaperImport, ProjectCreate
     from app.research.repository import SQLiteResearchRepository
 
@@ -414,10 +420,12 @@ def test_separate_connections_deduplicate_imports_and_enforce_project_foreign_ke
                 lambda i: (first if i % 2 else second).import_paper(a.project_id, request), range(16),
             ))
         assert len({v.paper_version_id for v in versions}) == 1
+        store = ArtifactStore(research_settings.research_artifact_dir, research_settings.sandbox_dir, 1024)
+        artifact = second.save_artifact(store.import_file(b.project_id, "paper.txt"))
         with pytest.raises(sqlite3.IntegrityError):
             with second._write():
-                second._conn.execute("INSERT INTO research_paper_reads VALUES (?, ?, ?)",
-                                     (b.project_id, versions[0].paper_version_id, 1))
+                second._conn.execute("INSERT INTO research_paper_reads VALUES (?, ?, ?, ?)",
+                                     (b.project_id, versions[0].paper_version_id, artifact.artifact_id, 1))
         assert first.get(a.project_id, "papers", versions[0].paper_version_id).read_pages == []
     finally:
         first.close()

@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 # 指标方向：higher=越高越好，lower=越低越好
 METRIC_DIRECTIONS: dict[str, str] = {
+    "outcome_success_rate": "higher",
     "task_success_rate": "higher",
     "tool_selection_accuracy": "higher",
     "argument_accuracy": "higher",
@@ -56,6 +57,7 @@ class RegressionReport(BaseModel):
     created_at: str = ""
     metrics: list[MetricDelta] = Field(default_factory=list)
     summary: str = ""
+    warnings: list[str] = Field(default_factory=list)
 
     def to_markdown(self) -> str:
         """生成人类可读的对比表格。"""
@@ -72,6 +74,8 @@ class RegressionReport(BaseModel):
             )
         lines.append("")
         lines.append(f"**Summary**: {self.summary}")
+        for warning in self.warnings:
+            lines.append(f"\nWarning: {warning}")
         return "\n".join(lines)
 
 
@@ -80,9 +84,25 @@ def compare_runs(baseline_run: dict, candidate_run: dict) -> RegressionReport:
     bm = baseline_run.get("metrics", {})
     cm = candidate_run.get("metrics", {})
     deltas: list[MetricDelta] = []
+    warnings = []
+    for key in ("evaluator_version", "dataset_sha256"):
+        base_value, cand_value = baseline_run.get(key), candidate_run.get(key)
+        if not base_value or not cand_value:
+            warnings.append(f"{key} missing; comparison compatibility is unknown.")
+        elif base_value != cand_value:
+            warnings.append(f"{key} differs; metric changes may reflect different evaluation contracts or data.")
+
+    cross_mode = baseline_run.get("agent_mode") != candidate_run.get("agent_mode")
+    if cross_mode:
+        warnings.append("agent_mode differs. Only shared outcomes, recovery and trajectory metrics are compared.")
+    for key in ("llm_provider", "llm_model", "tools", "weather_provider"):
+        if baseline_run.get(key) != candidate_run.get(key):
+            warnings.append(f"{key} differs. Compare these runs with care.")
 
     improved, regressed, unchanged = 0, 0, 0
     for metric, direction in METRIC_DIRECTIONS.items():
+        if cross_mode and (metric == "task_success_rate" or "plan" in metric):
+            continue
         if metric not in bm or metric not in cm:
             continue
         base = bm[metric]
@@ -110,6 +130,7 @@ def compare_runs(baseline_run: dict, candidate_run: dict) -> RegressionReport:
         created_at=datetime.now(timezone.utc).isoformat(),
         metrics=deltas,
         summary=summary,
+        warnings=warnings,
     )
 
 

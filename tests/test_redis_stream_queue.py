@@ -75,11 +75,11 @@ async def test_stale_claim_advances_server_scan_cursor(stream_queue, monkeypatch
     await stream_queue.ensure_consumer_group()
     starts = []
 
-    async def fake_xautoclaim(*args, start_id, **kwargs):
+    async def fake_claim_batch(*args, start_id, **kwargs):
         starts.append(start_id)
-        return ["42-0", [], []] if start_id == "0-0" else ["0-0", [], []]
+        return ("42-0" if start_id == "0-0" else "0-0"), [], {}
 
-    monkeypatch.setattr(stream_queue._redis, "xautoclaim", fake_xautoclaim)
+    monkeypatch.setattr(stream_queue, "_claim_batch", fake_claim_batch)
 
     await stream_queue.claim_stale(consumer_name="worker-scan")
     await stream_queue.claim_stale(consumer_name="worker-scan")

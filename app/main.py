@@ -23,6 +23,7 @@ from app.agent.runtime import AgentRuntime
 from app.api.routes import router
 from app.api.web import router as web_router
 from app.api.approvals import router as approvals_router
+from app.api.invocations import router as invocations_router
 from app.api.research import router as research_router, research_error_handler
 from app.checkpoint.repository import SQLiteCheckpointRepository
 from app.execution.repository import SQLiteExecutionRepository
@@ -210,6 +211,7 @@ def create_app(settings: Settings | None = None, redis=None) -> FastAPI:
     app.include_router(router)
     app.include_router(web_router)
     app.include_router(approvals_router)
+    app.include_router(invocations_router)
     app.include_router(research_router)
     app.add_exception_handler(ResearchError, research_error_handler)
     # Web UI 静态资源

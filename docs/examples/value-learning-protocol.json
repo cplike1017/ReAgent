@@ -1,0 +1,73 @@
+{
+  "title": "Synthetic value-learning ablation",
+  "hypothesis": {
+    "statement": "Changing the learning rate changes evaluation return",
+    "expected_effect": "Higher return",
+    "falsification_rule": "No improvement at equal budget"
+  },
+  "code": {
+    "repository": "fixture/repository",
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "dependency_lock_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "environment": {
+    "name": "SyntheticDiscrete-v0",
+    "version": "0.1",
+    "action_space": "discrete"
+  },
+  "algorithm": {
+    "name": "SyntheticDQN",
+    "supported_action_spaces": [
+      "discrete"
+    ]
+  },
+  "training": {
+    "seeds": [
+      1,
+      2
+    ],
+    "total_steps": 1000,
+    "step_unit": "individual_env_transition"
+  },
+  "evaluation": {
+    "seeds": [
+      101,
+      102
+    ],
+    "episodes_per_checkpoint": 10,
+    "policy_mode": "deterministic",
+    "checkpoint_selection": "final_at_fixed_budget",
+    "independent_environment": true,
+    "reward_metric": "raw_environment_reward"
+  },
+  "analysis": {
+    "primary_metric": "evaluation_return",
+    "aggregation_unit": "independent_training_run",
+    "comparison_budget": 1000,
+    "step_unit": "individual_env_transition"
+  },
+  "conditions": [
+    {
+      "condition_id": "baseline",
+      "parameters": {
+        "learning_rate": 0.001,
+        "batch_size": 32
+      }
+    },
+    {
+      "condition_id": "treatment",
+      "parameters": {
+        "learning_rate": 0.002,
+        "batch_size": 32
+      }
+    }
+  ],
+  "declared_factors": [
+    "learning_rate"
+  ],
+  "resources": {
+    "max_concurrent_runs": 2,
+    "walltime_minutes_per_run": 5,
+    "max_total_walltime_minutes": 30
+  }
+}

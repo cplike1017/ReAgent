@@ -1,4 +1,4 @@
-/* ReAgent Web UI 前端逻辑 v33 */
+/* ReAgent Web UI 前端逻辑 v34 */
 "use strict";
 
 const state = {
@@ -563,6 +563,9 @@ async function importResearchArxiv() {
   const scope = $("#research-import-scope");
   const projectId = state.research.selectedProjectId;
   if (!input || !scope || !projectId) return false;
+  const version = state.research.projectLoadVersion;
+  const current = () => version === state.research.projectLoadVersion
+    && projectId === state.research.selectedProjectId;
   const arxivId = input.value.trim();
   if (!arxivId) {
     setResourceFeedback("error", "请输入带 vN 的精确 arXiv ID。");
@@ -581,14 +584,17 @@ async function importResearchArxiv() {
     );
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(researchErrorMessage(data, response.status));
+    if (!current()) return false;
     input.value = "";
     const refreshed = await loadResearchProject(projectId);
+    if (version + 1 !== state.research.projectLoadVersion ||
+        projectId !== state.research.selectedProjectId) return false;
     setResourceFeedback(refreshed ? "success" : "error", refreshed
       ? `已导入 ${arxivId}，项目资料已刷新。`
       : `已导入 ${arxivId}，但项目资料刷新失败。`);
     return refreshed;
   } catch (error) {
-    setResourceFeedback("error", "导入失败；ID 已保留，可直接重试：" + error.message);
+    if (current()) setResourceFeedback("error", "导入失败；ID 已保留，可直接重试：" + error.message);
     return false;
   } finally {
     input.disabled = scope.disabled = false;

@@ -201,7 +201,8 @@ class StubLLMClient(BaseLLMClient):
         self.model = self.settings.llm_model
 
     # ---- 工具调用规则 ----
-    _CALC_RE = re.compile(r"计算\s*([0-9+\-*/().%^ \t]+)")
+    _CALC_RE = re.compile(r"计算(?:表达式)?\s*([0-9+\-*/().%^ \t]+)")
+    _NEXT_CALC_RE = re.compile(r"(?:以及|和|与|、|，|,)\s*(?:计算(?:表达式)?\s*)?([0-9+\-*/().%^ \t]+)")
     # 城市解析：去掉常见前缀/分隔词后取尾部城市名，支持"同时查询北京和上海天气"
     _CITY_PREFIXES = ("帮我查询", "查询一下", "查一下", "同时查询", "查询", "帮我查", "看看", "查查", "查")
     _CITY_SEPARATORS = re.compile(r"[和、与，,及\s]+")
@@ -298,12 +299,20 @@ class StubLLMClient(BaseLLMClient):
 
         # 规则 2：计算器
         m = self._CALC_RE.search(user_text)
-        if m:
-            expr = m.group(1).strip()
+        if m and m.group(1).strip():
+            expressions = [m.group(1).strip()]
+            while len(expressions) < 4:
+                m = self._NEXT_CALC_RE.match(user_text, m.end())
+                if not m or not m.group(1).strip():
+                    break
+                expressions.append(m.group(1).strip())
             return LLMResponse(
-                tool_calls=[ToolCallRequest(id="call_stub_calc", name="calculator", arguments={"expression": expr})],
+                tool_calls=[
+                    ToolCallRequest(id=f"call_stub_calc_{index}", name="calculator", arguments={"expression": expr})
+                    for index, expr in enumerate(expressions)
+                ],
                 finish_reason="tool_calls",
-                usage=self._estimate_usage(messages, len(expr)),
+                usage=self._estimate_usage(messages, sum(map(len, expressions))),
                 model=self.model,
             )
 

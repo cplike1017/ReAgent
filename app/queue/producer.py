@@ -1,8 +1,10 @@
 """Redis Stream Job queue with consumer-group delivery and explicit ACK."""
 
 import asyncio
+import hashlib
 import json
 from datetime import datetime, timezone
+from typing import Literal
 
 from redis.asyncio import Redis
 from redis.exceptions import ResponseError, WatchError
@@ -16,6 +18,20 @@ from app.tracing.span import trace_span
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+class RequestConflict(QueueError):
+    """An idempotency key already names a different request."""
+
+
+def _request_digest(job: Job, generated_session: bool) -> str:
+    payload = {
+        "session_id": None if generated_session else job.session_id,
+        "input": job.input,
+        "user": job.user,
+    }
+    canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 class RedisJobQueue:
@@ -43,6 +59,9 @@ class RedisJobQueue:
         self._group_ready = False
         self._group_lock = asyncio.Lock()
         self._claim_cursors: dict[str, str] = {}
+        # PEL-only changes do not reliably invalidate WATCH on the Stream key.
+        # Increment in the same transaction as a takeover or standalone ACK.
+        self._pel_epoch = f"{self.stream_name}:{self.consumer_group}:epoch"
 
     def _job_key(self, job_id: str) -> str:
         return f"{self.job_key_prefix}{job_id}"
@@ -91,17 +110,31 @@ class RedisJobQueue:
             self._group_ready = True
 
     async def save_job(self, job: Job) -> Job:
-        await self._redis.hset(self._job_key(job.job_id), mapping=self._job_to_mapping(job))
-        await self._redis.expire(self._job_key(job.job_id), self.job_ttl)
+        """Legacy administrative write. Workers must use a delivery receipt."""
+        key = self._job_key(job.job_id)
+        async with self._redis.pipeline(transaction=True) as pipe:
+            try:
+                await pipe.watch(key)
+                raw = await pipe.hgetall(key)
+                if raw and (raw.get("active_message") or raw.get("status") in {"SUCCEEDED", "FAILED"}
+                            or int(raw.get("attempt", 0)) != job.attempt):
+                    raise QueueError("任务已有执行凭证、已结束或重试次数已变化")
+                pipe.multi()
+                pipe.hset(key, mapping=self._job_to_mapping(job))
+                pipe.expire(key, self.job_ttl)
+                await pipe.execute()
+            except WatchError as exc:
+                raise QueueError("任务已变化，拒绝覆盖") from exc
         return job
 
     async def get_job(self, job_id: str) -> Job | None:
         raw = await self._redis.hgetall(self._job_key(job_id))
         return self._job_from_mapping(raw) if raw else None
 
-    async def enqueue(self, job: Job) -> Job:
+    async def enqueue(self, job: Job, *, generated_session: bool = False) -> Job:
+        digest = _request_digest(job, generated_session)
         if self.recorder is None or not self.recorder.enabled:
-            return await self._enqueue_impl(job)
+            return await self._enqueue_impl(job, digest)
         async with trace_span(
             "redis.enqueue",
             "queue",
@@ -109,11 +142,11 @@ class RedisJobQueue:
             attributes={"job_id": job.job_id, "request_id": job.request_id},
             recorder=self.recorder,
         ) as span:
-            enqueued = await self._enqueue_impl(job)
+            enqueued = await self._enqueue_impl(job, digest)
             span.output = {"job_id": enqueued.job_id, "status": enqueued.status.value}
             return enqueued
 
-    async def _enqueue_impl(self, job: Job) -> Job:
+    async def _enqueue_impl(self, job: Job, digest: str) -> Job:
         request_key = self._request_key(job.request_id)
         while True:
             async with self._redis.pipeline(transaction=True) as pipe:
@@ -121,17 +154,31 @@ class RedisJobQueue:
                     await pipe.watch(request_key)
                     existing = await pipe.get(request_key)
                     if existing is not None:
-                        found = await self.get_job(existing)
-                        if found is None:
+                        raw = await pipe.hgetall(self._job_key(existing))
+                        if not raw:
                             raise QueueError(f"幂等映射指向不存在的 Job: {existing}")
+                        found = self._job_from_mapping(raw)
+                        # Legacy hashes cannot prove that a random-looking session was generated.
+                        previous = raw.get("request_digest") or _request_digest(found, False)
+                        if previous != digest:
+                            raise RequestConflict("该幂等键已用于不同请求", code="IDEMPOTENCY_CONFLICT")
                         return found
 
+                    job_key = self._job_key(job.job_id)
+                    await pipe.watch(job_key)
+                    if await pipe.exists(job_key):
+                        # A concurrent submission with the same request may have won.
+                        if await pipe.get(request_key) is not None:
+                            continue
+                        raise QueueError("任务标识已被使用")
                     job.created_at = job.created_at or utc_now()
                     pipe.multi()
                     pipe.set(request_key, job.job_id, ex=self.job_ttl)
-                    pipe.hset(self._job_key(job.job_id), mapping=self._job_to_mapping(job))
+                    pipe.hset(self._job_key(job.job_id), mapping={
+                        **self._job_to_mapping(job), "request_digest": digest,
+                    })
                     pipe.expire(self._job_key(job.job_id), self.job_ttl)
-                    pipe.xadd(self.stream_name, {"job_id": job.job_id})
+                    pipe.xadd(self.stream_name, {"job_id": job.job_id, "attempt": job.attempt})
                     await pipe.execute()
                     return job
                 except WatchError:
@@ -154,42 +201,6 @@ class RedisJobQueue:
         if error is not None:
             job.error = error
         return await self.save_job(job)
-
-    async def start(self, delivery: StreamDelivery) -> tuple[Job, bool]:
-        """Start the delivered attempt unless it is terminal, stale, or duplicated."""
-        job_key = self._job_key(delivery.job.job_id)
-        while True:
-            async with self._redis.pipeline(transaction=True) as pipe:
-                try:
-                    await pipe.watch(job_key)
-                    raw = await pipe.hgetall(job_key)
-                    if not raw:
-                        raise QueueError(f"Job 不存在: {delivery.job.job_id}")
-                    current = self._job_from_mapping(raw)
-                    terminal = current.status in {JobStatus.SUCCEEDED, JobStatus.FAILED}
-                    stale_attempt = current.attempt != delivery.job.attempt
-                    duplicate_running = (
-                        current.status == JobStatus.RUNNING and not delivery.claimed
-                    )
-                    if terminal or stale_attempt or duplicate_running:
-                        pipe.multi()
-                        pipe.xack(
-                            self.stream_name,
-                            self.consumer_group,
-                            delivery.message_id,
-                        )
-                        pipe.xdel(self.stream_name, delivery.message_id)
-                        await pipe.execute()
-                        return current, False
-
-                    current.status = JobStatus.RUNNING
-                    pipe.multi()
-                    pipe.hset(job_key, mapping=self._job_to_mapping(current))
-                    pipe.expire(job_key, self.job_ttl)
-                    await pipe.execute()
-                    return current, True
-                except WatchError:
-                    continue
 
     async def pop(
         self,
@@ -223,18 +234,36 @@ class RedisJobQueue:
         *,
         consumer_name: str,
         claimed: bool,
+        lease_version: int = 1,
     ) -> StreamDelivery | None:
         job_id = fields.get("job_id")
         job = await self.get_job(job_id) if job_id else None
-        delivery = (
-            StreamDelivery(message_id, job, consumer_name, claimed)
-            if job is not None
-            else None
-        )
-        if delivery is None or job.status in {JobStatus.SUCCEEDED, JobStatus.FAILED}:
-            await self._ack_message(message_id)
+        if (job is None or job.status in {JobStatus.SUCCEEDED, JobStatus.FAILED}
+                or str(fields.get("attempt", job.attempt)) != str(job.attempt)):
+            # A message for a missing/terminal job or an earlier attempt has no work left.
+            async with self._redis.pipeline(transaction=True) as pipe:
+                self._queue_ack(pipe, message_id)
+                pipe.incr(self._pel_epoch)
+                await pipe.execute()
             return None
-        return delivery
+        return StreamDelivery(message_id, job, consumer_name, claimed, lease_version)
+
+    async def _claim_batch(self, consumer_name: str, min_idle_ms: int, start_id: str, count: int):
+        # Capture the receipt version in the same transaction as XAUTOCLAIM.
+        # Redis scans at most COUNT * 10 entries from start_id in a single call.
+        async with self._redis.pipeline(transaction=True) as pipe:
+            pipe.xautoclaim(
+                self.stream_name, self.consumer_group, consumer_name, min_idle_ms,
+                start_id=start_id, count=count,
+            )
+            pipe.xpending_range(
+                self.stream_name, self.consumer_group, start_id, "+", 10 * count,
+                consumername=consumer_name,
+            )
+            pipe.incr(self._pel_epoch)
+            response, pending, _ = await pipe.execute()
+        versions = {row["message_id"]: row["times_delivered"] for row in pending}
+        return response[0], response[1], versions
 
     async def claim_stale(
         self,
@@ -244,125 +273,135 @@ class RedisJobQueue:
         count: int = 1,
     ) -> list[StreamDelivery]:
         await self.ensure_consumer_group()
-        response = await self._redis.xautoclaim(
-            self.stream_name,
-            self.consumer_group,
-            consumer_name,
-            self.claim_idle_ms if min_idle_ms is None else min_idle_ms,
-            start_id=self._claim_cursors.get(consumer_name, "0-0"),
-            count=count,
+        cursor, messages, versions = await self._claim_batch(
+            consumer_name, self.claim_idle_ms if min_idle_ms is None else min_idle_ms,
+            start_id=self._claim_cursors.get(consumer_name, "0-0"), count=count,
         )
-        self._claim_cursors[consumer_name] = response[0]
-        messages = response[1] if len(response) > 1 else []
+        self._claim_cursors[consumer_name] = cursor
         deliveries: list[StreamDelivery] = []
         for message_id, fields in messages:
+            if message_id not in versions:
+                # Never construct a receipt from a later, potentially superseded claim.
+                continue
             delivery = await self._delivery_from_message(
-                message_id,
-                fields,
-                consumer_name=consumer_name,
-                claimed=True,
+                message_id, fields, consumer_name=consumer_name,
+                claimed=True, lease_version=versions[message_id],
             )
             if delivery is not None:
                 deliveries.append(delivery)
         return deliveries
 
-    async def _ack_message(self, message_id: str) -> int:
-        async with self._redis.pipeline(transaction=True) as pipe:
-            pipe.xack(self.stream_name, self.consumer_group, message_id)
-            pipe.xdel(self.stream_name, message_id)
-            acknowledged, _ = await pipe.execute()
-        return int(acknowledged)
+    def _queue_ack(self, pipe, message_id: str) -> None:
+        pipe.xack(self.stream_name, self.consumer_group, message_id)
+        pipe.xdel(self.stream_name, message_id)
 
-    async def ack(self, delivery: StreamDelivery) -> int:
-        return await self._ack_message(delivery.message_id)
-
-    async def touch(self, delivery: StreamDelivery) -> bool:
-        """Refresh a live delivery's PEL idle clock without changing its owner."""
-        ids = await self._redis.xclaim(
-            self.stream_name,
-            self.consumer_group,
-            delivery.consumer_name,
-            min_idle_time=0,
-            message_ids=[delivery.message_id],
-            justid=True,
+    async def _owns_delivery(self, pipe, delivery: StreamDelivery) -> bool:
+        pending = await pipe.xpending_range(
+            self.stream_name, self.consumer_group, delivery.message_id, delivery.message_id, 1,
         )
-        return delivery.message_id in ids
+        if (not pending or pending[0]["consumer"] != delivery.consumer_name
+                or pending[0]["times_delivered"] != delivery.lease_version):
+            return False
+        entries = await pipe.xrange(self.stream_name, delivery.message_id, delivery.message_id, count=1)
+        if not entries:
+            return False
+        fields = entries[0][1]
+        return (fields.get("job_id") == delivery.job.job_id
+                and str(fields.get("attempt", delivery.job.attempt)) == str(delivery.job.attempt))
 
-    async def finish(
-        self,
-        delivery: StreamDelivery,
-        *,
-        status: JobStatus,
-        result: dict | None = None,
-        error: dict | None = None,
-    ) -> Job:
-        if status not in {JobStatus.SUCCEEDED, JobStatus.FAILED}:
-            raise QueueError(f"finish 只接受终态，收到: {status.value}")
+    async def _transition(
+        self, delivery: StreamDelivery,
+        action: Literal["start", "touch", "ack", "finish", "retry"],
+        *, status: JobStatus | None = None, result: dict | None = None, error: dict | None = None,
+    ) -> tuple[Job, bool]:
+        """Check job state and the PEL receipt together before committing any side effect."""
         job_key = self._job_key(delivery.job.job_id)
         while True:
             async with self._redis.pipeline(transaction=True) as pipe:
                 try:
-                    await pipe.watch(job_key)
+                    await pipe.watch(job_key, self._pel_epoch)
                     raw = await pipe.hgetall(job_key)
                     if not raw:
                         raise QueueError(f"Job 不存在: {delivery.job.job_id}")
-                    job = self._job_from_mapping(raw)
-                    already_terminal = job.status in {
-                        JobStatus.SUCCEEDED,
-                        JobStatus.FAILED,
-                    }
-                    stale_attempt = job.attempt != delivery.job.attempt
-                    if not already_terminal and not stale_attempt:
-                        job.status = status
-                        job.result = result
-                        job.error = error
+                    current = self._job_from_mapping(raw)
+                    if (current.attempt != delivery.job.attempt
+                            or current.status in {JobStatus.SUCCEEDED, JobStatus.FAILED}
+                            or not await self._owns_delivery(pipe, delivery)):
+                        return current, False
+                    active = raw.get("active_message")
+                    duplicate = current.status == JobStatus.RUNNING and active and active != delivery.message_id
+                    if action == "start" and current.status == JobStatus.RUNNING and not duplicate:
+                        if not delivery.claimed or raw.get("active_version") == str(delivery.lease_version):
+                            # Starting the same receipt twice must not remove the active worker's entry.
+                            return current, False
 
                     pipe.multi()
-                    if not already_terminal and not stale_attempt:
-                        pipe.hset(job_key, mapping=self._job_to_mapping(job))
-                        pipe.expire(job_key, self.job_ttl)
-                    pipe.xack(
-                        self.stream_name,
-                        self.consumer_group,
-                        delivery.message_id,
-                    )
-                    pipe.xdel(self.stream_name, delivery.message_id)
+                    if duplicate or action == "ack":
+                        self._queue_ack(pipe, delivery.message_id)
+                        pipe.incr(self._pel_epoch)
+                        acked, _, _ = await pipe.execute()
+                        return current, bool(acked) and not duplicate
+
+                    if action == "touch":
+                        # JUSTID preserves the delivery count. WATCH prevents stealing back a new owner.
+                        pipe.xclaim(
+                            self.stream_name, self.consumer_group, delivery.consumer_name,
+                            min_idle_time=0, message_ids=[delivery.message_id], justid=True,
+                        )
+                        refreshed, = await pipe.execute()
+                        return current, delivery.message_id in refreshed
+
+                    if action == "start":
+                        current.status = JobStatus.RUNNING
+                        pipe.hset(job_key, mapping={
+                            "status": current.status.value, "active_message": delivery.message_id,
+                            "active_version": delivery.lease_version,
+                        })
+                    else:
+                        if action == "retry":
+                            current.attempt += 1
+                            current.status = JobStatus.QUEUED
+                            pipe.xadd(self.stream_name, {"job_id": current.job_id, "attempt": current.attempt})
+                        else:
+                            current.status = status
+                        current.result = result
+                        current.error = error
+                        pipe.hset(job_key, mapping=self._job_to_mapping(current))
+                        pipe.hdel(job_key, "active_message", "active_version")
+                        self._queue_ack(pipe, delivery.message_id)
+                    pipe.expire(job_key, self.job_ttl)
                     await pipe.execute()
-                    return job
+                    return current, True
                 except WatchError:
                     continue
+
+    async def start(self, delivery: StreamDelivery) -> tuple[Job, bool]:
+        return await self._transition(delivery, "start")
+
+    async def ack(self, delivery: StreamDelivery) -> int:
+        _, acknowledged = await self._transition(delivery, "ack")
+        return int(acknowledged)
+
+    async def touch(self, delivery: StreamDelivery) -> bool:
+        _, refreshed = await self._transition(delivery, "touch")
+        return refreshed
+
+    async def finish(
+        self, delivery: StreamDelivery, *, status: JobStatus,
+        result: dict | None = None, error: dict | None = None,
+    ) -> Job:
+        if status not in {JobStatus.SUCCEEDED, JobStatus.FAILED}:
+            raise QueueError(f"finish 只接受终态，收到: {status.value}")
+        job, _ = await self._transition(delivery, "finish", status=status, result=result, error=error)
+        return job
 
     async def retry(self, delivery: StreamDelivery, job: Job) -> Job:
-        """Atomically replace a failed delivery with its next-attempt message."""
-        if job.status != JobStatus.QUEUED:
-            raise QueueError(f"retry 只接受 QUEUED Job，收到: {job.status.value}")
-        job_key = self._job_key(job.job_id)
-        while True:
-            async with self._redis.pipeline(transaction=True) as pipe:
-                try:
-                    await pipe.watch(job_key)
-                    raw = await pipe.hgetall(job_key)
-                    if not raw:
-                        raise QueueError(f"Job 不存在: {job.job_id}")
-                    current = self._job_from_mapping(raw)
-                    terminal = current.status in {JobStatus.SUCCEEDED, JobStatus.FAILED}
-                    stale_attempt = current.attempt != job.attempt - 1
-
-                    pipe.multi()
-                    if not terminal and not stale_attempt:
-                        pipe.hset(job_key, mapping=self._job_to_mapping(job))
-                        pipe.expire(job_key, self.job_ttl)
-                        pipe.xadd(self.stream_name, {"job_id": job.job_id})
-                    pipe.xack(
-                        self.stream_name,
-                        self.consumer_group,
-                        delivery.message_id,
-                    )
-                    pipe.xdel(self.stream_name, delivery.message_id)
-                    await pipe.execute()
-                    return current if terminal or stale_attempt else job
-                except WatchError:
-                    continue
+        if job.status != JobStatus.QUEUED or job.job_id != delivery.job.job_id:
+            raise QueueError("retry 要求同一个任务处于 QUEUED 状态")
+        # Only the error is supplied by the caller. The next attempt and payload
+        # are derived from the Redis job protected by the original receipt.
+        current, _ = await self._transition(delivery, "retry", error=job.error)
+        return current
 
     async def pending_count(self) -> int:
         await self.ensure_consumer_group()

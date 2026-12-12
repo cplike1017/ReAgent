@@ -10,6 +10,7 @@ from app.research.literature import ArxivClient
 from app.research.models import EvidenceCreate, EvidenceSpan, PaperImport
 from app.research.repository import SQLiteResearchRepository, new_id
 from app.research.retrieval import ResearchRetriever
+from app.research.workflows.service import ResearchWorkflowService
 from app.session.repository import utc_now
 
 
@@ -25,6 +26,38 @@ class ResearchService:
         self.literature = literature or ArxivClient()
         self.embedding = embedding
         self.retriever = ResearchRetriever(repository, artifacts, embedding)
+        self.workflows = ResearchWorkflowService(repository, artifacts)
+
+    def validate_protocol(self, project_id, draft):
+        return self.repository.validate_protocol(project_id, draft, artifact_store=self.artifacts)
+
+    def create_experiment(self, project_id, draft):
+        return self.repository.create_experiment(project_id, draft, artifact_store=self.artifacts)
+
+    def revise_experiment(self, project_id, experiment_id, request):
+        return self.repository.revise_experiment(project_id, experiment_id, request, artifact_store=self.artifacts)
+
+    def diff_experiment(self, project_id: str, experiment_id: str, from_revision: int, to_revision: int):
+        from app.research.protocols.checker import draft_diff
+
+        before = self.repository.get_experiment(project_id, experiment_id, from_revision)
+        after = self.repository.get_experiment(project_id, experiment_id, to_revision)
+        return {
+            "experiment_id": experiment_id, "from_revision": from_revision, "to_revision": to_revision,
+            "from_hash": before.spec_hash, "to_hash": after.spec_hash,
+            "changes": draft_diff(before.draft.model_dump(mode="json"), after.draft.model_dump(mode="json")),
+        }
+
+    def export_protocol(self, project_id: str, experiment_id: str, revision: int) -> str:
+        record = self.repository.get_experiment(project_id, experiment_id, revision)
+        # An indented JSON block keeps arbitrary user text from ending a Markdown fence.
+        payload = record.model_dump_json(indent=2)
+        return (
+            "# Experiment protocol draft\n\n"
+            "仅为协议草稿和确定性检查；来源仍待人工核验，训练尚未执行。\n"
+            "checks_passed 不表示科学有效、代码已验证或已获得训练授权。\n\n"
+            + "\n".join("    " + line for line in payload.splitlines()) + "\n"
+        )
 
     async def search_project(self, project_id: str, request):
         self.retriever.embedding = self.embedding
@@ -145,7 +178,7 @@ class ResearchService:
         if offset >= len(text):
             raise ResearchError("offset 超出该页文本范围")
         end = min(len(text), offset + limit)
-        self.repository.record_read(project_id, paper_version_id, page)
+        self.repository.record_read(project_id, paper_version_id, artifact.artifact_id, page)
         return {
             "paper_version_id": paper_version_id, "artifact_id": artifact.artifact_id,
             "artifact_sha256": artifact.sha256, "content_scope": paper.content_scope,

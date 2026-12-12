@@ -59,3 +59,13 @@ node --check app/static/app.js
 ```
 
 本地浏览器验收使用独立 SQLite 和合成写入工具，验证审批前无写入、批准后单次写入、拒绝不写入与页面刷新后的审批状态。未调用真实模型、发送邮件或执行训练。
+
+## V2.1 工具结果核对
+
+在 Settings 中展开「工具结果核对」。仅当已确认原执行及其后台线程都停止、并拿到外部回执或其他可靠依据后，才能记录成功或失败。仍无法确认时保留待核对状态。不要把密钥或完整外部响应粘贴进核对依据。
+
+* `GET /api/web/invocations?resolved=false&limit=50&offset=0` 分页列出未知和执行中的记录。切换 `resolved=true` 可以查看人工核对历史。列表只展示工具名、会话、回合、时间和审计字段，不返回原始调用键、参数或工具响应。
+* `POST /api/web/invocations/{review_id}/resolve` 接收列表返回的 `target_hash`、`outcome`（`succeeded` 或 `failed`）、`execution_stopped=true`、`actor` 与非空 `evidence`。相同提交可重放，过时或冲突的决定返回 409，已正常执行完成的记录从待办移除，旧链接返回 404。
+* `UNKNOWN` 可以人工核对。`RUNNING` 需超过工具总超时预算再加 60 秒，旧账本缺少工具名和超时信息时采用 1 小时。等待时间只限制何时可提交，无法判断外部执行是否已结束，绝不触发自动重试。
+* 调用账本和人工结果在同一事务中落库。旧 key 再次请求时只回放核对结论，元数据包含 `manually_resolved=true`。人工确认无法找回原始返回值，成功时明确标记 `original_output_available=false`。人工确认失败也不会让旧 key 重新执行。
+* 该接口继承本地单用户运行边界。`actor` 是审计标记，访问控制仍需由部署环境提供。升级前备份 SQLite，API 与 Worker 一起更新。

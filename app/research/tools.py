@@ -12,6 +12,8 @@ from app.research.models import (
     ProjectCreate, ResearchModel, ResearchSearchRequest,
 )
 from app.research.service import ResearchService
+from app.research.protocols.models import ExperimentDraft, ExperimentRevisionCreate, MethodCardDraft
+from app.research.workflows.models import ResearchStepCreate
 from app.tools.registry import ToolDefinition, ToolRegistry
 
 
@@ -25,7 +27,7 @@ class PageArgs(ResearchModel):
 
 
 class ResourceArgs(ProjectArgs):
-    resource: Literal["artifacts", "papers", "evidence", "claims"]
+    resource: Literal["artifacts", "papers", "evidence", "claims", "method_cards"]
 
 
 class ListRecordsArgs(ResourceArgs, PageArgs):
@@ -74,6 +76,37 @@ class SearchProjectArgs(ProjectArgs, ResearchSearchRequest):
 
 
 class ListQueriesArgs(ProjectArgs, PageArgs):
+    pass
+
+
+class MethodCardArgs(ProjectArgs):
+    draft: MethodCardDraft
+
+
+class ExperimentDraftArgs(ProjectArgs):
+    draft: ExperimentDraft
+
+
+class ExperimentRevisionArgs(ProjectArgs, ExperimentRevisionCreate):
+    experiment_id: Identifier
+
+
+class GetExperimentArgs(ProjectArgs):
+    experiment_id: Identifier
+    revision: int = Field(ge=1, le=2**53 - 1)
+
+
+class DiffExperimentArgs(ProjectArgs):
+    experiment_id: Identifier
+    from_revision: int = Field(ge=1, le=2**53 - 1)
+    to_revision: int = Field(ge=1, le=2**53 - 1)
+
+
+class RecordStepArgs(GetExperimentArgs):
+    result: ResearchStepCreate
+
+
+class ListStepsArgs(GetExperimentArgs, PageArgs):
     pass
 
 
@@ -144,7 +177,60 @@ def register_research_tools(registry: ToolRegistry, service: ResearchService) ->
             for item in repo.list_queries(project_id, limit, offset)
         ]}
 
+    def create_method_card(project_id, draft):
+        return repo.create_method_card(project_id, MethodCardDraft(**draft))
+
+    def create_experiment(project_id, draft):
+        return service.create_experiment(project_id, ExperimentDraft(**draft))
+
+    def revise_experiment(project_id, experiment_id, **body):
+        return service.revise_experiment(project_id, experiment_id, ExperimentRevisionCreate(**body))
+
+    def validate_protocol(project_id, draft):
+        return service.validate_protocol(project_id, ExperimentDraft(**draft))
+
+    def list_experiments(project_id, limit, offset):
+        return {"items": [item.model_dump(mode="json") for item in repo.list_experiments(project_id, limit, offset)]}
+
+    def export_protocol(project_id, experiment_id, revision):
+        return {"project_id": project_id, "markdown": service.export_protocol(project_id, experiment_id, revision)}
+
+    def record_step(project_id, experiment_id, revision, result):
+        return service.workflows.record_step(project_id, experiment_id, revision, ResearchStepCreate(**result))
+
+    def list_steps(project_id, experiment_id, revision, limit, offset):
+        return {"items": [item.model_dump(mode="json") for item in
+                          repo.list_research_steps(project_id, experiment_id, revision, limit, offset)]}
+
+    def export_checklist(project_id, experiment_id, revision):
+        return {"project_id": project_id,
+                "markdown": service.workflows.export_checklist(project_id, experiment_id, revision)}
+
     definitions = [
+        ("research_record_step", RecordStepArgs, record_step, "medium",
+         "向精确协议 revision 追加结构化科研交接；先读清单的 latest_sequence 作为 expected_sequence。按 protocol/installation/smoke/training/comparison/conclusion 分级记录外部证据，来源须属本项目。reported_outcome 只是声明；服务端可标 blocked，永不核验科学结论或启动训练。"),
+        ("research_list_steps", ListStepsArgs, list_steps, "low",
+         "分页读取精确协议 revision 的不可变交接历史；历史状态是写入时快照，当前依赖/资料有效性必须看 research_get_checklist。"),
+        ("research_get_checklist", GetExperimentArgs, service.workflows.get_checklist, "low",
+         "读取精确协议的分级复现清单，检查当前来源 hash、失败/缺失依赖和上游重试造成的 stale；不能从 needs_review 或 reported_outcome=passed 宣称训练/复现已验证。"),
+        ("research_export_checklist", GetExperimentArgs, export_checklist, "low",
+         "导出当前证据、缺口、依赖状态及下一步的 Markdown 复现清单；允许部分报告，保留 unknown/blocked/stale、unverified 与未知成本，不伪造已完成阶段。"),
+        ("research_create_method_card", MethodCardArgs, create_method_card, "medium",
+         "保存项目方法卡及论文/主张/代码位置引用，未知字段可留空并返回 missing_fields；始终 unverified，不执行或核验代码。修改时创建新卡，保留旧卡引用。"),
+        ("research_create_experiment", ExperimentDraftArgs, create_experiment, "medium",
+         "保存 ExperimentSpec 草稿 revision 1，返回内容 hash、缺失/冲突检查和预算估算；允许信息不全，不启动训练、不代表审批。创建失败先列出项目协议核对，避免重复创建。"),
+        ("research_revise_experiment", ExperimentRevisionArgs, revise_experiment, "medium",
+         "提交完整草稿并追加不可变 revision；expected_revision 必须为当前最新版本，冲突时先重读。不要只提交改动字段；不覆盖旧协议，不启动训练。"),
+        ("research_get_experiment", GetExperimentArgs, repo.get_experiment, "low",
+         "按项目、experiment_id 和 revision 读取精确协议及保存时的校验；draft/checks_passed 不等于科学核验或执行授权。"),
+        ("research_list_experiments", ListQueriesArgs, list_experiments, "low",
+         "分页列出本项目每个实验的最新协议版本；用返回的 revision 读取或提交修订，历史版本保留。"),
+        ("research_validate_protocol", ExperimentDraftArgs, validate_protocol, "low",
+         "对完整输入草稿做确定性缺项、seed、step 单位、声明的动作兼容性、变量和预算检查；不保存、不核验科学结论、不执行代码。未知算法能力应留空，不能猜测。"),
+        ("research_diff_experiment", DiffExperimentArgs, service.diff_experiment, "low",
+         "比较同项目同实验的两个不可变 revision，返回 JSON-pointer 字段路径及前后值；仅结构差异，不推断科研效果。"),
+        ("research_export_protocol", GetExperimentArgs, export_protocol, "low",
+         "导出精确 revision 的 Markdown 协议，包含完整草稿、引用 ID、hash、缺项、预算和未训练声明；报告不授予训练权限。"),
         ("research_create_project", ProjectCreate, create_project, "medium",
          "用户要保存科研资料时创建通用研究项目；title/question/scope 来自用户任务，不绑定算法。先列出项目避免重复；写入失败后先查询，不盲目重建。"),
         ("research_list_projects", PageArgs, list_projects, "low",
@@ -166,7 +252,7 @@ def register_research_tools(registry: ToolRegistry, service: ResearchService) ->
         ("research_import_arxiv_full_text", ImportArxivArgs, service.import_arxiv_full_text, "medium",
          "按带 vN 的精确 arXiv ID 下载受限大小的官方 PDF，校验来源、类型和结构后保存全文快照；可从摘要提升并保留摘要资料引用。导入后仍需逐页 research_read_page 才能声明读过相应内容；扫描页不自动 OCR。"),
         ("research_list_records", ListRecordsArgs, list_records, "low",
-         "分页列出指定项目的资料、论文版本、证据或主张；用 offset 继续读取，不能把空页解释为其他项目也无资料。"),
+         "分页列出指定项目的资料、论文版本、证据、主张或 method_cards；用 offset 继续读取，不能把空页解释为其他项目也无资料。"),
         ("research_get_record", GetRecordArgs, get_record, "low",
          "按项目和记录 ID 查询科研记录及来源状态；找不到时核对项目与类型，禁止用其他项目的证据替代。"),
         ("research_read_page", ReadPageArgs, service.read_page, "low",
