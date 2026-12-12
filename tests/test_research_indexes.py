@@ -1,6 +1,7 @@
 """Offline PDF indexing, source isolation and bounded hybrid retrieval."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+import hashlib
 from pathlib import Path
 import sqlite3
 
@@ -68,6 +69,11 @@ def test_index_idempotent_rebuild_restart_and_source_locator(research_client, re
         assert repo.get(pid, "papers", vid).read_pages == []
         chunk = repo.get_chunk(pid, hit["record_id"])
         assert chunk.text == hit["snippet"] and chunk.page == 3
+        v1_identity = "|".join((
+            "page-window-v1", chunk.extraction_method, pid, vid, chunk.artifact_id, chunk.artifact_sha256,
+            str(chunk.page), str(chunk.char_start), str(chunk.char_end), chunk.text,
+        ))
+        assert chunk.chunk_id == "chunk_" + hashlib.sha256(v1_identity.encode()).hexdigest()
         assert repo._conn.execute("SELECT COUNT(*) FROM research_pdf_chunks").fetchone()[0] == index["chunk_count"]
         assert repo._conn.execute("PRAGMA foreign_key_check").fetchall() == []
         assert repo.list_queries(pid)[0].result_refs == ["chunks:" + chunk.chunk_id]
@@ -198,6 +204,21 @@ async def test_chunk_embedding_cache_fallback_and_agent_tool(research_client):
     history = c.get(f"/api/research/projects/{pid}/queries").json()["items"]
     assert history[0]["warnings"] == result.data["warnings"] and history[0]["warnings"]
     assert history[0]["coverage"] == result.data["coverage"]
+
+
+def test_bad_embedding_dimensions_do_not_poison_future_search(research_client):
+    class BadCandidate(SemanticEmbedding):
+        async def embed(self, texts):
+            return [[0.25]] if texts == ["Value learning"] else await super().embed(texts)
+
+    c = research_client
+    pid = create_project(c)
+    vid = _upload(c, pid, ["Value learning"])
+    assert c.post(f"/api/research/projects/{pid}/papers/{vid}/index").status_code == 200
+    c.app.state.research_service.embedding = BadCandidate()
+    assert _search(c, pid, "learning", semantic=True)["mode"] == "lexical_fallback"
+    c.app.state.research_service.embedding = SemanticEmbedding()
+    assert _search(c, pid, "learning", semantic=True)["mode"] == "hybrid"
 
 
 def test_lexical_scan_beyond_1000_and_bounded_semantic_reranking(research_client):

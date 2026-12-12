@@ -27,12 +27,8 @@ def _page_chunks(artifact: Artifact, paper_version_id: str, page: int, text: str
         end = min(len(text), offset + _WINDOW)
         stop = end - (text[end - 1] == " ")
         excerpt = text[start:stop]
-        identity = "|".join((
-            INDEX_VERSION, EXTRACTION_METHOD, artifact.project_id, paper_version_id,
-            artifact.artifact_id, artifact.sha256, str(page), str(start), str(stop), excerpt,
-        ))
-        yield ResearchChunk(
-            chunk_id="chunk_" + hashlib.sha256(identity.encode()).hexdigest(),
+        yield ResearchChunk.from_locator(
+            index_version=INDEX_VERSION,
             project_id=artifact.project_id, paper_version_id=paper_version_id, artifact_id=artifact.artifact_id,
             artifact_sha256=artifact.sha256, extraction_method=EXTRACTION_METHOD,
             page=page, char_start=start, char_end=stop, text=excerpt,

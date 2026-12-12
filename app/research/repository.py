@@ -479,23 +479,35 @@ class SQLiteResearchRepository:
             )
         return index
 
+    @staticmethod
+    def _decode_chunk(row: sqlite3.Row) -> ResearchChunk:
+        fields = dict(row)
+        stored = fields.pop("chunk_id")
+        try:
+            chunk = ResearchChunk.from_locator(**fields)
+        except ValueError as exc:
+            raise ResearchConflict("页段索引内容无效，请重建索引") from exc
+        if stored != chunk.chunk_id:
+            raise ResearchConflict("页段内容或定位已变化，请重建索引")
+        return chunk
+
     def get_chunk(self, project_id: str, chunk_id: str) -> ResearchChunk:
         with self._lock:
             row = self._conn.execute(
-                """SELECT c.*, i.artifact_sha256, i.extraction_method FROM research_pdf_chunks c
+                """SELECT c.*, i.artifact_sha256, i.extraction_method, i.index_version FROM research_pdf_chunks c
                    JOIN research_pdf_indexes i USING(project_id, paper_version_id, artifact_id)
                    WHERE c.project_id=? AND c.chunk_id=?""", (project_id, chunk_id),
             ).fetchone()
             if row is None:
                 raise ResearchNotFound()
-            return ResearchChunk(**row)
+            return self._decode_chunk(row)
 
     def iter_pdf_chunks(self, index: ResearchPdfIndex):
-        page, start = 0, 0
+        page, start, count = 0, 0, 0
         while True:
             with self._lock:
                 rows = self._conn.execute(
-                    """SELECT c.*, i.artifact_sha256, i.extraction_method FROM research_pdf_chunks c
+                    """SELECT c.*, i.artifact_sha256, i.extraction_method, i.index_version FROM research_pdf_chunks c
                        JOIN research_pdf_indexes i USING(project_id, paper_version_id, artifact_id)
                        WHERE c.project_id=? AND c.paper_version_id=? AND c.artifact_id=?
                          AND i.created_at=? AND (c.page, c.char_start) > (?, ?)
@@ -503,9 +515,12 @@ class SQLiteResearchRepository:
                     (index.project_id, index.paper_version_id, index.artifact_id, index.created_at, page, start),
                 ).fetchall()
             if not rows:
+                if count != index.chunk_count:
+                    raise ResearchConflict("页段索引不完整或已更新，请重新检索或重建索引")
                 return
             for row in rows:
-                yield ResearchChunk(**row)
+                yield self._decode_chunk(row)
+                count += 1
             page, start = rows[-1]["page"], rows[-1]["char_start"]
 
     def save_query(self, record: ResearchQueryRecord) -> ResearchQueryRecord:

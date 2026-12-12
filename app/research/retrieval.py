@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass
 
 from app.research.artifacts import ArtifactStore
-from app.research.errors import ResearchError
+from app.research.errors import ResearchConflict, ResearchError
 from app.research.models import (
     EvidenceSpan, ResearchChunk, ResearchQueryRecord, ResearchSearchHit, ResearchSearchRequest,
     ResearchSearchResult, SearchCoverage,
@@ -75,7 +75,8 @@ class ResearchRetriever:
         if artifact_id is not None:
             artifact = self.repository.get(project_id, "artifacts", artifact_id)
             if artifact.media_type.startswith("text/"):
-                content = self.artifacts.verified_path(artifact).read_bytes()[:_MAX_SEARCH_TEXT]
+                with self.artifacts.verified_path(artifact).open("rb") as source:
+                    content = source.read(_MAX_SEARCH_TEXT)
                 parts.append(content.decode("utf-8-sig", errors="replace"))
         return " ".join(part for part in parts if part).strip()[:_MAX_SEARCH_TEXT]
 
@@ -103,9 +104,12 @@ class ResearchRetriever:
                 except (ResearchError, OSError):
                     coverage.skipped_papers += 1
                     continue
-                coverage.indexed_papers += 1
-                for chunk in self.repository.iter_pdf_chunks(index):
-                    yield _Candidate("chunks", chunk.chunk_id, chunk.paper_version_id, paper.title, chunk.text, chunk)
+                try:
+                    for chunk in self.repository.iter_pdf_chunks(index):
+                        yield _Candidate("chunks", chunk.chunk_id, chunk.paper_version_id, paper.title, chunk.text, chunk)
+                    coverage.indexed_papers += 1
+                except ResearchConflict:
+                    coverage.incomplete_indexes += 1
             offset += len(batch["items"])
             if not batch["items"] or offset >= batch["total"]:
                 break
@@ -158,13 +162,13 @@ class ResearchRetriever:
             vectors.append(vector)
             if vector is None:
                 missing.append((index, candidate))
+        entries = []
         for offset in range(0, len(missing), _EMBEDDING_BATCH):
             batch = missing[offset:offset + _EMBEDDING_BATCH]
             generated = await self.embedding.embed([candidate.text[:_EMBEDDING_CHARS] for _, candidate in batch])
             if len(generated) != len(batch):
                 raise ValueError("embedding response count mismatch")
             now = utc_now()
-            entries = []
             for (index, candidate), vector in zip(batch, generated):
                 normalized = [float(item) for item in vector]
                 if not normalized or not all(math.isfinite(item) for item in normalized):
@@ -176,14 +180,17 @@ class ResearchRetriever:
                     "text_sha256": candidate.text_sha256, "vector": normalized,
                     "updated_at": now,
                 })
-            self.repository.save_search_embeddings(entries)
         query_vectors = await self.embedding.embed([query])
         if len(query_vectors) != 1:
             raise ValueError("embedding query response mismatch")
         query_vector = [float(item) for item in query_vectors[0]]
         if not all(math.isfinite(item) for item in query_vector):
             raise ValueError("invalid query embedding")
-        return [(_cosine(query_vector, vector or []) + 1.0) / 2.0 for vector in vectors]
+        scores = [(_cosine(query_vector, vector or []) + 1.0) / 2.0 for vector in vectors]
+        # Only publish complete batches after validating their dimensions
+        # against the query, so a faulty response cannot poison future runs.
+        self.repository.save_search_embeddings(entries)
+        return scores
 
     async def search(self, project_id: str, request: ResearchSearchRequest) -> ResearchSearchResult:
         self.repository.get_project(project_id)
@@ -193,7 +200,9 @@ class ResearchRetriever:
         candidates = [item for item, _ in selected]
         if coverage.skipped_papers:
             warnings.append(f"已跳过 {coverage.skipped_papers} 份缺失、损坏或绑定不一致的 PDF 资料。")
-        if "chunks" in request.resources and not coverage.indexed_papers:
+        if coverage.incomplete_indexes:
+            warnings.append(f"{coverage.incomplete_indexes} 份索引不完整或已变更，仅显示已校验的页段，请重试或重建索引。")
+        elif "chunks" in request.resources and not coverage.indexed_papers:
             warnings.append("本次检索没有可用的 PDF 页段，请先为全文建立索引。")
         semantic_scores: list[float | None] = [None] * len(candidates)
         mode = "lexical"

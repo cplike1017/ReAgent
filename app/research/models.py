@@ -1,4 +1,5 @@
 """M0 input and record contracts. Scientific verification is never inferred."""
+import hashlib
 import re
 from typing import Annotated, Literal
 
@@ -181,6 +182,16 @@ class ResearchChunk(ResearchModel):
     text: str = Field(min_length=1, max_length=1000)
     extraction_method: str
 
+    @classmethod
+    def from_locator(cls, *, index_version: str, **fields):
+        # Keep the original page-window-v1 identity for saved query references.
+        payload = "|".join((
+            index_version, fields["extraction_method"], fields["project_id"], fields["paper_version_id"],
+            fields["artifact_id"], fields["artifact_sha256"], str(fields["page"]),
+            str(fields["char_start"]), str(fields["char_end"]), fields["text"],
+        ))
+        return cls(chunk_id="chunk_" + hashlib.sha256(payload.encode()).hexdigest(), **fields)
+
 
 SearchResource = Literal["papers", "evidence", "claims", "chunks"]
 
@@ -221,6 +232,7 @@ class SearchCoverage(ResearchModel):
     scanned: int = 0
     indexed_papers: int = 0
     skipped_papers: int = 0
+    incomplete_indexes: int = 0
     semantic_candidates: int = 0
     semantic_limit: int = 64
     semantic_truncated: bool = False
