@@ -9,6 +9,23 @@ from tests.test_research_full_text import arxiv_pdf_http, pdf_bytes
 from tests.test_research_literature import arxiv_http, atom_entry
 
 
+def test_reader_requires_an_unambiguous_excerpt(research_client, research_settings):
+    client = research_client
+    project = create_project(client)
+    (Path(research_settings.sandbox_dir) / "repeated.txt").write_text(
+        "First result. Other result.", encoding="utf-8",
+    )
+    art = import_artifact(client, project, "repeated.txt")
+    vid = import_paper(client, project, art["artifact_id"])["paper_version_id"]
+    url = f"/api/research/projects/{project}/evidence"
+    params = {"expected_artifact_id": art["artifact_id"], "require_unique": True}
+    body = {"paper_version_id": vid, "quote": "result."}
+    assert client.post(url, params=params, json=body).status_code == 422
+    assert client.get(url).json()["items"] == []
+    body["quote"] = "Other result."
+    assert client.post(url, params=params, json=body).json()["char_start"] == 14
+
+
 def test_old_abstract_and_new_pdf_have_independent_navigation(research_client, arxiv_http, arxiv_pdf_http):
     client = research_client
     base = "/api/research/projects/" + create_project(client)

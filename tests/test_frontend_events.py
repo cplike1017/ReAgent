@@ -38,6 +38,7 @@ const sandbox = {
   },
 };
 vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync("app/static/research.js", "utf8"), sandbox);
 vm.runInContext(source, sandbox, { filename: "app/static/app.js" });
 
 const { state, resetExecutionEventCursor, registerExecutionEvent, timelineEventMatchesFilter, hasTimelineDetail, timelineDetailNeedsExpansion, canOpenExecutionHistory, openExecutionHistory, formatExecutionElapsed, terminalExecutionOutcome, stopStreaming, advanceExecutionViewVersion, isCurrentExecutionViewVersion, canChangeSession, resetRunSummaryFacts, recordModelUsage, summarizeUsage, recordToolFact, summarizeToolFacts } = sandbox.__executionEventTest;

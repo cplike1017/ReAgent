@@ -232,7 +232,7 @@ class ResearchService:
         }
 
     def create_evidence(self, project_id: str, request: EvidenceCreate, *,
-                        expected_artifact_id: str | None = None) -> EvidenceSpan:
+                        expected_artifact_id: str | None = None, require_unique: bool = False) -> EvidenceSpan:
         _, artifact, text, _, page_kind, method = self._page(
             project_id, request.paper_version_id, request.page,
         )
@@ -242,6 +242,8 @@ class ResearchService:
         start = text.find(quote)
         if start < 0:
             raise ResearchError("摘录不在指定资料页中，未创建证据")
+        if require_unique and text.find(quote, start + 1) >= 0:
+            raise ResearchError("本页有多处相同文字，请扩展摘录以唯一定位原文。")
         record = EvidenceSpan(
             project_id=project_id, paper_version_id=request.paper_version_id,
             page=request.page, quote=quote, evidence_id=new_id("evidence"),

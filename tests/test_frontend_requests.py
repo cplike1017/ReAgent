@@ -23,6 +23,7 @@ const sandbox = {
   console, setTimeout, clearTimeout,
 };
 vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync("app/static/research.js", "utf8"), sandbox);
 let source = fs.readFileSync("app/static/app.js", "utf8");
 source = source.replace(/\r?\ninit\(\);\r?\nloadFiles\(\);\s*$/, "\n");
 vm.runInContext(source, sandbox);
@@ -204,13 +205,14 @@ def test_research_workspace_exposes_library_evidence_and_recoverable_import():
     assert 'id="research-project-list"' in page
     assert 'id="refresh-research-projects"' in page
     assert 'research: ["Research"' in script
-    assert "async function loadResearchProjects()" in script
+    script = (ROOT / "app/static/research.js").read_text(encoding="utf-8")
+    assert "async function loadResearchProjects(" in script
     assert "async function loadResearchProject(projectId)" in script
     assert "async function importResearchArxiv" in script
     assert "/exports/comparison.csv" in script
     assert "/exports/references.bib" in script
-    assert 'appendResourceSection(content, "Library"' in script
-    assert 'appendResourceSection(content, "Evidence Inspector"' in script
+    assert "renderResearchLibrary(" in script
+    assert "renderResearchEvidence(" in script
     assert ".research-import-form" in style
     assert ".research-evidence-quote" in style
 

@@ -1,0 +1,119 @@
+.research-comparison {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text-primary);
+  font: 12px/1.55 var(--font-sans);
+  container-type: inline-size;
+}
+
+.research-comparison [hidden] { display: none !important; }
+.rc-heading { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rc-heading h3 { margin: 0; font-size: 15px; }
+.rc-count { margin-right: auto; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+.rc-clear, .rc-open {
+  min-height: 32px;
+  padding: 5px 9px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  cursor: pointer;
+}
+.rc-clear { color: var(--text-secondary); background: transparent; }
+.rc-clear:hover:not(:disabled) { color: var(--text-primary); background: var(--bg-hover); }
+.rc-heading button:disabled { cursor: default; opacity: .55; }
+.rc-heading .rc-download:disabled { background: var(--bg-subtle); color: var(--text-secondary); opacity: 1; }
+.rc-search {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 10px;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+}
+.rc-search:focus { border-color: var(--accent); }
+.rc-choices {
+  display: grid;
+  gap: 2px;
+  max-height: 188px;
+  overflow: auto;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+}
+.rc-choices label {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.rc-choices label:hover { background: var(--bg-hover); }
+.rc-choices label:has(:checked) { background: var(--accent-soft); color: var(--accent-text); }
+.rc-choices label:has(:disabled) { color: var(--text-secondary); cursor: default; }
+.rc-choices input { width: 16px; height: 16px; flex: none; margin: 0; accent-color: var(--action-bg); }
+.rc-choices span { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.research-comparison small { display: block; margin-top: 2px; color: var(--text-secondary); font-size: 11px; font-weight: 400; }
+.rc-result { min-width: 0; }
+.rc-hint { color: var(--text-secondary); }
+.rc-choices .rc-hint { padding: 10px; }
+.rc-scroll {
+  max-width: 100%;
+  margin-top: 8px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+}
+.rc-matrix { width: 100%; border-spacing: 0; table-layout: auto; font-size: 12px; line-height: 1.6; }
+.rc-matrix th, .rc-matrix td {
+  min-width: 178px;
+  padding: 10px 12px;
+  vertical-align: top;
+  text-align: left;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+}
+.rc-matrix th { font-weight: 600; background: var(--bg-subtle); }
+.rc-matrix tr > :last-child { border-right: 0; }
+.rc-matrix tbody tr:last-child > * { border-bottom: 0; }
+.rc-matrix th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 88px;
+  width: 88px;
+  color: var(--text-secondary);
+}
+.rc-matrix thead th:not(:first-child) { color: var(--accent-text); font-size: 13px; }
+.rc-claim + .rc-claim { margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--border); }
+.rc-open {
+  margin: 5px 4px 0 0;
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 600;
+}
+.rc-open:hover { text-decoration: underline; text-underline-offset: 3px; }
+.rc-supports { background: var(--accent-soft); color: var(--accent-text); }
+.rc-refutes { background: var(--danger-soft); color: var(--danger); }
+.rc-background { background: var(--info-soft); color: var(--info); }
+
+@container (min-width: 660px) {
+  .rc-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (max-width: 440px) {
+  .rc-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .rc-count { margin-right: 0; text-align: right; }
+  .rc-heading button, .rc-open, .rc-search { min-height: 40px; }
+  .rc-clear { justify-self: start; padding-left: 0; }
+  .rc-matrix th, .rc-matrix td { padding: 8px; min-width: 150px; }
+  .rc-matrix th:first-child { min-width: 66px; width: 66px; }
+}

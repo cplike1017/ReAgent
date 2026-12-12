@@ -120,8 +120,10 @@ def list_indexes(project_id: str, service: Service, limit: Limit = 50, offset: O
 
 @router.post("/projects/{project_id}/evidence", status_code=201)
 def create_evidence(project_id: str, body: EvidenceCreate, service: Service,
-                    expected_artifact_id: Annotated[str | None, Query(max_length=100)] = None):
-    return service.create_evidence(project_id, body, expected_artifact_id=expected_artifact_id)
+                    expected_artifact_id: Annotated[str | None, Query(max_length=100)] = None,
+                    require_unique: bool = False):
+    return service.create_evidence(project_id, body, expected_artifact_id=expected_artifact_id,
+                                   require_unique=require_unique)
 
 
 @router.post("/projects/{project_id}/claims", status_code=201)

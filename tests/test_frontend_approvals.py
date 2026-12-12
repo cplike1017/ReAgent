@@ -24,6 +24,7 @@ const sandbox = { Date, JSON, Map, Math, Number, Set,
     json: async () => ({ ...record, status: "approved" }) }; },
 };
 vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync("app/static/research.js", "utf8"), sandbox);
 vm.runInContext(source, sandbox);
 const { state, upsertApproval, isActionableApproval, submitApprovalDecision, bindApprovalExecutionContext } = sandbox.testApi;
 const record = { approval_id: "approval_1", target_hash: "a".repeat(64), tool_name: "write_file",

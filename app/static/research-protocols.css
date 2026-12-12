@@ -1,0 +1,105 @@
+/* Container queries follow the resizable centre pane rather than viewport width. */
+.rp-panel {
+  --rp-line: 1px solid var(--border);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.rp-panel :is(input, textarea, select, button, a) {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  color: var(--text);
+  border: var(--rp-line);
+  border-radius: 8px;
+  background: var(--surface);
+  font: inherit;
+}
+.rp-panel :is(button, a) {
+  cursor: pointer;
+  text-decoration: none;
+  font-size: 12px;
+  font-weight: 650;
+}
+.rp-panel a { color: var(--accent-text); }
+.rp-panel :is(button, a):hover { background: var(--bg-hover); }
+.rp-panel button:disabled, .rp-panel fieldset:disabled { cursor: default; opacity: .55; }
+.rp-panel button[aria-pressed="true"] {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+.rp-panel button.rp-primary {
+  background: var(--action-bg);
+  color: var(--text-inverse);
+  border-color: transparent;
+}
+.rp-panel button.rp-primary:hover { background: var(--action-hover); }
+.rp-panel textarea { resize: vertical; min-height: 70px; }
+.rp-panel textarea.rp-json { width: 100%; min-height: 300px; font: 12px/1.55 var(--font-mono); }
+.rp-panel .rp-number { width: 76px; }
+.rp-toolbar, .rp-row, .rp-tabs { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.rp-toolbar select { flex: 1 1 160px; font-weight: 650; }
+.rp-tabs { gap: 0; border-bottom: var(--rp-line); }
+.rp-tabs button, .rp-tabs button[aria-pressed="true"] {
+  flex: 1 1 auto;
+  padding: 7px 4px;
+  color: var(--text-secondary);
+  border-radius: 0;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+}
+.rp-tabs button[aria-pressed="true"] { color: var(--accent-text); border-bottom-color: var(--accent); }
+.rp-body, .rp-form, .rp-validation, .rp-meta, .rp-log, .rp-changes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+}
+.rp-body, .rp-feedback {
+  background: var(--surface);
+  padding: 14px;
+  border: var(--rp-line);
+  border-radius: 12px;
+}
+.rp-panel .rp-form { border: 0; padding: 0; margin: 0; }
+.rp-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.rp-fields label { display: grid; gap: 4px; min-width: 0; color: var(--text-secondary); font-size: 12px; }
+.rp-fields :is(input, select, textarea) { width: 100%; }
+.rp-wide { grid-column: 1 / -1; }
+.rp-panel .rp-feedback { font-size: 12px; color: var(--accent-text); background: var(--accent-soft); }
+.rp-panel .rp-feedback[data-error="true"], .rp-warning { color: var(--danger); background: var(--danger-bg); }
+.rp-note { color: var(--text-secondary); font-size: 12px; font-weight: 400; }
+.rp-panel details { min-width: 0; padding: 9px 10px; border: var(--rp-line); border-radius: 8px; }
+.rp-panel summary { cursor: pointer; font-size: 12px; font-weight: 650; }
+.rp-panel details[open] > * + *, .rp-feedback > * { margin-top: 8px; }
+.rp-panel details:is([data-stage="blocked"], [data-stage="failed"]) > summary { color: var(--danger); }
+.rp-panel details[data-stage="stale"] > summary { color: var(--warning); }
+.rp-panel ul { margin: 0; padding-left: 18px; }
+.rp-panel code, .rp-panel pre { display: block; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--font-mono); }
+.rp-panel pre { max-height: 320px; overflow: auto; margin: 0; padding: 9px; background: var(--bg-subtle); border-radius: 6px; }
+.rp-panel pre.rp-before { background: var(--danger-bg); color: var(--danger); }
+.rp-panel pre.rp-after { background: var(--accent-soft); color: var(--accent-text); }
+.rp-panel .rp-change > * + * { margin-top: 4px; }
+.rp-panel progress { height: 6px; width: 100%; accent-color: var(--accent); }
+.rp-issue { padding-left: 9px; border-left: 2px solid var(--warning); font-size: 12px; }
+.rp-issue[data-severity="error"] { border-color: var(--danger); }
+.rp-issue code, .rp-meta code { color: var(--text-secondary); }
+.rp-changes:empty, .rp-validation:empty { display: none; }
+@container (max-width: 430px) {
+  .rp-panel .rp-fields { grid-template-columns: minmax(0, 1fr); }
+  .rp-panel .rp-body { padding: 10px; }
+  .rp-panel .rp-toolbar select { flex-basis: 100%; }
+}

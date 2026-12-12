@@ -4,7 +4,11 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ReAgent · Agent 工作台</title>
-<link rel="stylesheet" href="/style.css?v=34">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230a986d' stroke-width='2'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Ccircle cx='12' cy='12' r='6'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css?v=35">
+<link rel="stylesheet" href="/research.css?v=1">
+<link rel="stylesheet" href="/research-comparison.css?v=1">
+<link rel="stylesheet" href="/research-protocols.css?v=1">
 </head>
 <body data-theme="light" data-color-theme="mint">
 <svg class="icon-sprite" aria-hidden="true" focusable="false">
@@ -129,7 +133,7 @@
           <span class="count" id="research-project-count" aria-label="科研项目数量">0</span>
         </div>
         <ul class="cap-list research-project-list" id="research-project-list" aria-label="科研项目列表"></ul>
-        <p class="session-scope">选择项目后加载其论文、证据与主张；失败时保留当前已加载内容。</p>
+        <p class="session-scope">不同项目的资料与查询历史独立保存。</p>
       </section>
 
     <div class="sidebar-scroll">
@@ -472,6 +476,10 @@
 
 <script src="/marked.min.js"></script>
 <script src="/invocation-review.js?v=1"></script>
-<script src="/app.js?v=34"></script>
+<script src="/research-comparison.js?v=1"></script>
+<script src="/research-protocols.js?v=1"></script>
+<script src="/research-reader.js?v=1"></script>
+<script src="/research.js?v=1"></script>
+<script src="/app.js?v=35"></script>
 </body>
 </html>
