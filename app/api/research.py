@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from app.research.errors import ResearchError
+from app.research.indexing import index_pdf
 from app.research.models import (
     ArxivImport, ArtifactImport, ClaimCreate, EvidenceCreate, PaperImport, ProjectCreate,
     ResearchSearchRequest,
@@ -96,9 +97,31 @@ def read_page(project_id: str, paper_version_id: str, service: Service,
     return service.read_page(project_id, paper_version_id, page, offset, limit)
 
 
+@router.get("/projects/{project_id}/sources/{kind}/{record_id}")
+def read_source(project_id: str, kind: Literal["evidence", "chunks"], record_id: str, service: Service):
+    return service.source(project_id, kind, record_id)
+
+
+@router.get("/projects/{project_id}/sources/{kind}/{record_id}/preview.png")
+def source_preview(project_id: str, kind: Literal["evidence", "chunks"], record_id: str, service: Service):
+    return Response(service.source(project_id, kind, record_id, preview=True),
+                    media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/projects/{project_id}/papers/{paper_version_id}/index")
+def index_paper(project_id: str, paper_version_id: str, service: Service, rebuild: bool = False):
+    return index_pdf(service.repository, service.artifacts, project_id, paper_version_id, rebuild=rebuild)
+
+
+@router.get("/projects/{project_id}/indexes")
+def list_indexes(project_id: str, service: Service, limit: Limit = 50, offset: Offset = 0):
+    return service.repository.list_pdf_indexes(project_id, limit, offset)
+
+
 @router.post("/projects/{project_id}/evidence", status_code=201)
-def create_evidence(project_id: str, body: EvidenceCreate, service: Service):
-    return service.create_evidence(project_id, body)
+def create_evidence(project_id: str, body: EvidenceCreate, service: Service,
+                    expected_artifact_id: Annotated[str | None, Query(max_length=100)] = None):
+    return service.create_evidence(project_id, body, expected_artifact_id=expected_artifact_id)
 
 
 @router.post("/projects/{project_id}/claims", status_code=201)

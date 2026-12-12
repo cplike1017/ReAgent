@@ -10,7 +10,7 @@ from app.research.errors import ResearchConflict, ResearchError, ResearchNotFoun
 from app.research.migrations import apply_migrations
 from app.research.models import (
     Artifact, Claim, ClaimCreate, EvidenceSpan, PaperImport, PaperVersion,
-    ProjectCreate, ResearchProject, ResearchQueryRecord,
+    ProjectCreate, ResearchChunk, ResearchPdfIndex, ResearchProject, ResearchQueryRecord,
 )
 from app.session.repository import sqlite_path_from_url, utc_now
 from app.research.protocols.checker import content_hash, method_card_gaps, validate_protocol
@@ -425,6 +425,88 @@ class SQLiteResearchRepository:
                 self._conn.execute("INSERT INTO research_step_claims VALUES (?, ?, ?)",
                                    (project_id, record.result_id, claim_id))
             return record
+
+    def get_pdf_index(self, project_id: str, paper_version_id: str) -> ResearchPdfIndex | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM research_pdf_indexes WHERE project_id=? AND paper_version_id=?",
+                (project_id, paper_version_id),
+            ).fetchone()
+            return ResearchPdfIndex(**row) if row else None
+
+    def list_pdf_indexes(self, project_id: str, limit: int = 50, offset: int = 0):
+        with self._lock:
+            self.get_project(project_id)
+            total = self._conn.execute(
+                "SELECT count(*) FROM research_pdf_indexes WHERE project_id=?", (project_id,),
+            ).fetchone()[0]
+            rows = self._conn.execute(
+                """SELECT * FROM research_pdf_indexes WHERE project_id=?
+                   ORDER BY paper_version_id LIMIT ? OFFSET ?""", (project_id, limit, offset),
+            )
+            return {"items": [ResearchPdfIndex(**row) for row in rows], "total": total}
+
+    def save_pdf_index(self, index: ResearchPdfIndex, chunks: list[ResearchChunk], *, rebuild: bool):
+        """Publish all pages atomically after successful extraction outside the write lock."""
+        pid, vid = index.project_id, index.paper_version_id
+        with self._write():
+            paper = self.get(pid, "papers", vid)
+            artifact = self.get(pid, "artifacts", index.artifact_id)
+            if paper.artifact_id != index.artifact_id or artifact.sha256 != index.artifact_sha256:
+                raise ResearchConflict("论文资料已变更，请重新建立索引")
+            existing = self.get_pdf_index(pid, vid)
+            if existing:
+                if not rebuild and existing.model_dump(exclude={"created_at"}) == index.model_dump(exclude={"created_at"}):
+                    return existing
+                self._conn.execute(
+                    """DELETE FROM research_search_embeddings WHERE project_id=? AND resource='chunks'
+                       AND record_id IN (SELECT chunk_id FROM research_pdf_chunks
+                                         WHERE project_id=? AND paper_version_id=?)""",
+                    (pid, pid, vid),
+                )
+                self._conn.execute(
+                    "DELETE FROM research_pdf_indexes WHERE project_id=? AND paper_version_id=?", (pid, vid),
+                )
+            self._conn.execute(
+                """INSERT INTO research_pdf_indexes VALUES
+                   (:project_id, :paper_version_id, :artifact_id, :artifact_sha256, :extraction_method,
+                    :index_version, :page_count, :indexed_pages, :chunk_count, :created_at)""", index.model_dump(),
+            )
+            self._conn.executemany(
+                """INSERT INTO research_pdf_chunks VALUES
+                   (:project_id, :paper_version_id, :artifact_id, :chunk_id, :page, :char_start, :char_end, :text)""",
+                (chunk.model_dump() for chunk in chunks),
+            )
+        return index
+
+    def get_chunk(self, project_id: str, chunk_id: str) -> ResearchChunk:
+        with self._lock:
+            row = self._conn.execute(
+                """SELECT c.*, i.artifact_sha256, i.extraction_method FROM research_pdf_chunks c
+                   JOIN research_pdf_indexes i USING(project_id, paper_version_id, artifact_id)
+                   WHERE c.project_id=? AND c.chunk_id=?""", (project_id, chunk_id),
+            ).fetchone()
+            if row is None:
+                raise ResearchNotFound()
+            return ResearchChunk(**row)
+
+    def iter_pdf_chunks(self, index: ResearchPdfIndex):
+        page, start = 0, 0
+        while True:
+            with self._lock:
+                rows = self._conn.execute(
+                    """SELECT c.*, i.artifact_sha256, i.extraction_method FROM research_pdf_chunks c
+                       JOIN research_pdf_indexes i USING(project_id, paper_version_id, artifact_id)
+                       WHERE c.project_id=? AND c.paper_version_id=? AND c.artifact_id=?
+                         AND i.created_at=? AND (c.page, c.char_start) > (?, ?)
+                       ORDER BY c.page, c.char_start LIMIT 128""",
+                    (index.project_id, index.paper_version_id, index.artifact_id, index.created_at, page, start),
+                ).fetchall()
+            if not rows:
+                return
+            for row in rows:
+                yield ResearchChunk(**row)
+            page, start = rows[-1]["page"], rows[-1]["char_start"]
 
     def save_query(self, record: ResearchQueryRecord) -> ResearchQueryRecord:
         with self._write():

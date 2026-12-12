@@ -139,11 +139,15 @@ class ResearchService:
         )
         return {"paper": paper.model_dump(mode="json"), "artifact": artifact.model_dump(mode="json")}
 
-    def _page(self, project_id: str, paper_version_id: str, page: int):
+    def _page(self, project_id: str, paper_version_id: str, page: int, *, artifact_id: str | None = None):
         paper = self.repository.get(project_id, "papers", paper_version_id)
         if paper.artifact_id is None:
             raise ResearchError("论文只有元数据，尚未绑定可读取资料")
-        artifact = self.repository.get(project_id, "artifacts", paper.artifact_id)
+        if artifact_id is not None and artifact_id not in {
+            paper.artifact_id, paper.abstract_artifact_id, paper.full_text_artifact_id,
+        }:
+            raise ResearchConflict("来源快照与论文版本不一致")
+        artifact = self.repository.get(project_id, "artifacts", artifact_id or paper.artifact_id)
         path = self.artifacts.verified_path(artifact)
         if artifact.media_type == "application/pdf":
             import pymupdf as fitz
@@ -188,10 +192,52 @@ class ResearchService:
             "extraction_method": method,
         }
 
-    def create_evidence(self, project_id: str, request: EvidenceCreate) -> EvidenceSpan:
+    def source(self, project_id: str, kind: str, record_id: str, *, preview: bool = False):
+        """Re-read the saved material and verify offsets before displaying any passage."""
+        if kind == "evidence":
+            ref = self.repository.get(project_id, "evidence", record_id)
+            excerpt = ref.quote
+            if hashlib.sha256(excerpt.encode()).hexdigest() != ref.quote_sha256:
+                raise ResearchConflict("证据摘录校验失败")
+        else:
+            ref = self.repository.get_chunk(project_id, record_id)
+            excerpt = ref.text
+        paper, artifact, text, count, page_kind, method = self._page(
+            project_id, ref.paper_version_id, ref.page, artifact_id=ref.artifact_id,
+        )
+        start, end = ref.char_start, ref.char_end
+        if (artifact.sha256 != ref.artifact_sha256 or not 0 <= start < end <= len(text)
+                or text[start:end] != excerpt or (kind == "evidence" and ref.page_kind != page_kind)):
+            raise ResearchConflict("原文与存档定位不一致，请重新核对资料。")
+        if preview:
+            if page_kind != "pdf_page":
+                raise ResearchError("此资料没有 PDF 页面")
+            import pymupdf as fitz
+            with fitz.open(self.artifacts.verified_path(artifact)) as doc:
+                page = doc[ref.page - 1]
+                scale = min(2.0, 1800 / max(page.rect.width, page.rect.height, 1.0))
+                return page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False).tobytes("png")
+        active = artifact.artifact_id == paper.artifact_id
+        if active:
+            self.repository.record_read(project_id, paper.paper_version_id, artifact.artifact_id, ref.page)
+        return {
+            "record_id": record_id, "paper_version_id": paper.paper_version_id,
+            "title": paper.title, "version": paper.version, "active": active,
+            "content_scope": paper.content_scope if active else "abstract",
+            "artifact_id": artifact.artifact_id, "artifact_sha256": artifact.sha256,
+            "page": ref.page, "page_kind": page_kind, "total_pages": count,
+            "char_start": start, "char_end": end, "extraction_method": method,
+            "before": text[max(0, start - 1600):start], "highlight": excerpt,
+            "after": text[end:end + 1600], "truncated": start > 1600 or end + 1600 < len(text),
+        }
+
+    def create_evidence(self, project_id: str, request: EvidenceCreate, *,
+                        expected_artifact_id: str | None = None) -> EvidenceSpan:
         _, artifact, text, _, page_kind, method = self._page(
             project_id, request.paper_version_id, request.page,
         )
+        if expected_artifact_id is not None and expected_artifact_id != artifact.artifact_id:
+            raise ResearchConflict("资料已变化，请重新打开原文。")
         quote = normalized_text(request.quote)
         start = text.find(quote)
         if start < 0:

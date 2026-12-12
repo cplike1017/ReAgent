@@ -197,6 +197,41 @@ MIGRATIONS = [
         """DELETE FROM research_unattributed_reads WHERE (project_id, paper_version_id, page) IN (
             SELECT project_id, paper_version_id, page FROM research_paper_reads)""",
     )),
+    (7, (
+        """CREATE TABLE research_pdf_indexes (
+            project_id TEXT NOT NULL, paper_version_id TEXT NOT NULL,
+            artifact_id TEXT NOT NULL, artifact_sha256 TEXT NOT NULL,
+            extraction_method TEXT NOT NULL, index_version TEXT NOT NULL,
+            page_count INTEGER NOT NULL CHECK(page_count > 0),
+            indexed_pages INTEGER NOT NULL CHECK(indexed_pages BETWEEN 1 AND page_count),
+            chunk_count INTEGER NOT NULL CHECK(chunk_count >= indexed_pages),
+            created_at TEXT NOT NULL,
+            PRIMARY KEY(project_id, paper_version_id),
+            UNIQUE(project_id, paper_version_id, artifact_id),
+            FOREIGN KEY(project_id, paper_version_id) REFERENCES research_paper_versions(project_id, paper_version_id),
+            FOREIGN KEY(project_id, artifact_id) REFERENCES research_artifacts(project_id, artifact_id))""",
+        """CREATE TABLE research_pdf_chunks (
+            project_id TEXT NOT NULL, paper_version_id TEXT NOT NULL,
+            artifact_id TEXT NOT NULL, chunk_id TEXT NOT NULL,
+            page INTEGER NOT NULL CHECK(page > 0), char_start INTEGER NOT NULL CHECK(char_start >= 0),
+            char_end INTEGER NOT NULL CHECK(char_end > char_start),
+            text TEXT NOT NULL CHECK(length(text) = char_end - char_start),
+            PRIMARY KEY(project_id, chunk_id),
+            UNIQUE(project_id, paper_version_id, page, char_start),
+            FOREIGN KEY(project_id, paper_version_id, artifact_id)
+                REFERENCES research_pdf_indexes(project_id, paper_version_id, artifact_id) ON DELETE CASCADE)""",
+        # Expand the old SQLite CHECK constraint without discarding cached vectors.
+        "ALTER TABLE research_search_embeddings RENAME TO research_search_embeddings_v6",
+        """CREATE TABLE research_search_embeddings (
+            project_id TEXT NOT NULL REFERENCES research_projects(project_id),
+            resource TEXT NOT NULL CHECK(resource IN ('papers','evidence','claims','chunks')),
+            record_id TEXT NOT NULL, model TEXT NOT NULL,
+            text_sha256 TEXT NOT NULL, vector_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(project_id, resource, record_id, model))""",
+        "INSERT INTO research_search_embeddings SELECT * FROM research_search_embeddings_v6",
+        "DROP TABLE research_search_embeddings_v6",
+    )),
 ]
 
 

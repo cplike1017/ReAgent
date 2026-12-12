@@ -156,13 +156,39 @@ class Claim(ClaimCreate):
     created_at: str
 
 
-SearchResource = Literal["papers", "evidence", "claims"]
+class ResearchPdfIndex(ResearchModel):
+    project_id: Identifier
+    paper_version_id: Identifier
+    artifact_id: Identifier
+    artifact_sha256: Digest
+    extraction_method: str
+    index_version: str
+    page_count: int = Field(ge=1)
+    indexed_pages: int = Field(ge=1)
+    chunk_count: int = Field(ge=1)
+    created_at: str
+
+
+class ResearchChunk(ResearchModel):
+    chunk_id: Identifier
+    project_id: Identifier
+    paper_version_id: Identifier
+    artifact_id: Identifier
+    artifact_sha256: Digest
+    page: int = Field(ge=1)
+    char_start: int = Field(ge=0)
+    char_end: int = Field(gt=0)
+    text: str = Field(min_length=1, max_length=1000)
+    extraction_method: str
+
+
+SearchResource = Literal["papers", "evidence", "claims", "chunks"]
 
 
 class ResearchSearchRequest(ResearchModel):
     query: str = Field(min_length=1, max_length=500)
     resources: list[SearchResource] = Field(
-        default_factory=lambda: ["papers", "evidence", "claims"], min_length=1, max_length=3,
+        default_factory=lambda: ["papers", "evidence", "claims"], min_length=1, max_length=4,
     )
     semantic: bool = True
     limit: int = Field(default=10, ge=1, le=50)
@@ -179,11 +205,25 @@ class ResearchSearchHit(ResearchModel):
     resource: SearchResource
     record_id: Identifier
     paper_version_id: Identifier | None = None
+    artifact_id: Identifier | None = None
+    artifact_sha256: Digest | None = None
+    page: int | None = Field(default=None, ge=1)
+    char_start: int | None = Field(default=None, ge=0)
+    char_end: int | None = Field(default=None, gt=0)
     title: str = Field(default="", max_length=500)
     snippet: str = Field(min_length=1, max_length=1000)
     score: float = Field(ge=0.0, le=1.0)
     lexical_score: float = Field(ge=0.0, le=1.0)
     semantic_score: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class SearchCoverage(ResearchModel):
+    scanned: int = 0
+    indexed_papers: int = 0
+    skipped_papers: int = 0
+    semantic_candidates: int = 0
+    semantic_limit: int = 64
+    semantic_truncated: bool = False
 
 
 class ResearchQueryRecord(ResearchSearchRequest):
@@ -193,10 +233,14 @@ class ResearchQueryRecord(ResearchSearchRequest):
     semantic_available: bool
     result_refs: list[str] = Field(default_factory=list, max_length=50)
     created_at: str
+    coverage: SearchCoverage | None = None
+    warnings: list[str] = Field(default_factory=list)
 
 
 class ResearchSearchResult(ResearchModel):
     query_id: Identifier
     mode: Literal["hybrid", "lexical", "lexical_fallback"]
     semantic_available: bool
+    coverage: SearchCoverage
+    warnings: list[str] = Field(default_factory=list)
     items: list[ResearchSearchHit] = Field(default_factory=list, max_length=50)

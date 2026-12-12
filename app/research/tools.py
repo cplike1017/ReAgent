@@ -244,7 +244,7 @@ def register_research_tools(registry: ToolRegistry, service: ResearchService) ->
         ("research_search_arxiv", SearchArxivArgs, service.search_arxiv, "low",
          "结构化检索 arXiv 元数据，返回明确版本、发布日期、更新日期、摘要与分类；先搜索再选择版本。结果不等于已导入项目，也不代表读过全文；失败时调整查询或说明上游错误。"),
         ("research_search_project", SearchProjectArgs, search_project, "low",
-         "在指定项目已保存的论文、证据和主张中检索并持久记录查询；默认组合词法与语义排序，embedding 不可用时明确降级为 lexical_fallback。结果保留资源类型和记录 ID，不跨项目、不自动核验结论。"),
+         "检索项目中的论文、证据、主张。resources 加入 chunks 可搜索已建索引的 PDF 页段，命中返回资料哈希、页码与字符范围。先看 coverage 与 warnings 核对覆盖和语义候选限制。embedding 故障时降级为 lexical_fallback。查询会保存，命中不等于读过原文或核验结论。"),
         ("research_list_queries", ListQueriesArgs, list_queries, "low",
          "分页查看指定项目的持久查询历史、检索模式和返回记录 ID；用于复查检索过程，不把历史命中解释为科学证据。"),
         ("research_import_arxiv", ImportArxivArgs, service.import_arxiv, "medium",
