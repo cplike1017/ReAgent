@@ -28,7 +28,10 @@ const ResearchReader = (() => {
       if (r.reader !== dialog) return;
       r.reader = null;
       if (!ctx.isCurrent()) return;
-      if (dirty) {
+      if (dirty && (r.view === "search" || r.view === "protocols")) {
+        updateResearchSummary();
+        opener?.focus({preventScroll:true});
+      } else if (dirty) {
         const workspace = document.querySelector("#resource-workspace");
         const scroll = workspace?.scrollTop;
         const buttons = () => [...r.root.querySelectorAll("button")];

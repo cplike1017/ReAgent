@@ -1,12 +1,12 @@
 # 通用科研基础：项目、资料与证据闭环
 
-2026-09-22 M2 接续：新增 [SB3 2.7.0 PPO/DQN 静态参数子集与协议资料指纹](research-backends.md)，科研 Schema 升至 v5，沿用现有 30 个 Web 工具。旧协议哈希保留，环境/data/依赖锁绑定由服务端校验，资料损坏会阻断当前复现清单。仍不执行训练或证明科学结论。
+截至 2026-12-12，ReAgent 支持在本地单用户项目中归档论文版本、索引 PDF、重开来源、比较文献和管理实验协议。可从 [Research 工作台](research-workspace-v22.md)、科研 API 或 Web 聊天进入。聊天工具通过 ToolGateway 调用与 API 相同的 ResearchService。
 
-交付范围：改进计划第 18 节的 M0/R01 首个切片及 M1 的 Web Agent 工具接入。实现与算法无关的 Project → Artifact → PaperVersion → EvidenceSpan → Claim → Markdown Report，支持不同研究主题的本地归档、确定性查询和聊天工具调用。用户选择的 **PPO 单智能体复现与实验分析** 仅作为首个验收样例。
+- **V2.1** [摘要与 PDF 分开记录](research-provenance-v21.md)，证据按原始快照定位。协议校验按后端默认值、公共参数、条件覆盖的顺序计算有效参数。
+- **V2.2** [PDF 索引和原文定位](research-indexes-v22.md)支持按版本建立页段索引，查找正文并核对原始页。工作台可保存摘录和待核验主张、对照论文、编辑[实验协议](research-protocols.md)、比较版本、查阅[阶段证据与复现清单](research-workflows.md)。
+- **能力边界** [SB3 2.7.0 参数校验](research-backends.md)只覆盖 PPO、DQN 的静态子集。阶段记录来自外部资料，仍需人工复核。批量资料集、OCR、自动调度、训练执行与多 seed 统计未实现。独立 Redis Worker 尚未注入科研服务。
 
-产品目标是通用 Agent 加上可复用的强化学习科研能力：根据用户问题选择资料、工具和工作流。PPO、其他算法及不同实验环境应作为项目输入或适配器配置，不能成为公共模型、路由或任务规划的固定前提。
-
-这不是整个 M0–M6 路线图的完成状态。当前全文能力限于受控 arXiv PDF 快照和按需页提取；R04 已新增方法卡与不可变 ExperimentSpec 草稿、校验和导出，详见 [R04 协议说明](research-protocols.md)。M2 已新增[结构化交接与分级复现清单](research-workflows.md)，只记录外部证据，所有阶段仍待核验。批量资料集、OCR、PDF 分块索引、完整复现工作流、TrainingRun、统计分析和训练 Runner 仍待实现。Web 聊天通过 ToolGateway 调用与 API 相同的 ResearchService，不绕经内部 HTTP。
+首个 PPO 样例展示 Project → Artifact → PaperVersion → EvidenceSpan → Claim → Markdown Report 的引用链。研究问题、算法和环境由项目决定。完整交付进度见[改进计划](rl-research-assistant-improvement-plan.md#m1-acceptance-backlog)。
 
 ## 1. 启用与存储
 
@@ -26,7 +26,7 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 开关默认关闭，关闭时科研接口返回 503/`research_disabled`，不创建科研表。更改开关或目录后重启 API；这些字段不在 Settings 页在线修改列表中。基础科研 API 和离线样例不使用 Redis 或模型；项目混合检索在 `semantic=true` 时使用配置的 embedding，失败会保留词法结果并记录降级模式。
 
-数据库沿用 `DATABASE_URL`，使用独立的 `research_*` 表与 `research_schema_migrations` 版本表。迁移以 SQLite 事务执行，失败整批回滚，未知迁移版本会拒绝启动科研模块。原 Session/Execution 表及 `user_version` 保持原有语义。
+**已有数据请先[备份数据库和资料目录](#6-备份恢复与回滚)。** 科研表沿用 `DATABASE_URL`，独立使用 `research_schema_migrations` 记录版本。启用科研功能后打开仓储时执行迁移，当前版本为 **v7**。从 v5 升级会先执行 [v6 来源迁移](research-provenance-v21.md#旧数据升级)，再增加 v7 索引与页段表并扩展向量缓存。已有论文需要手动建立正文索引。迁移在 SQLite 事务中完成，失败回滚，遇到未知版本拒绝启动科研模块。原 Session/Execution 表及 `user_version` 保留原有语义。
 
 Artifact 存放于 `RESEARCH_ARTIFACT_DIR/<project_id>/<sha256>`。先落盘再写元数据；异常中断可能留下未引用的 hash 文件，重试可复用。没有自动垃圾回收，也不应在未检查数据库引用前删除文件。
 
@@ -119,11 +119,19 @@ with httpx.Client(base_url="http://127.0.0.1:8000/api/research", timeout=30) as 
 | POST | `/projects/{p}/papers/import/arxiv` | 核对精确版本并保存摘要快照 |
 | POST | `/projects/{p}/papers/import/arxiv/full-text` | 核对精确版本并保存受限 PDF 快照 |
 | GET | `/projects/{p}/papers/{v}/text` | 提取指定页的文本片段 |
-| POST | `/projects/{p}/evidence` | 匹配指定页摘录并保存定位 |
+| POST | `/projects/{p}/papers/{v}/index` | 索引 PDF，`?rebuild=true` 重建 |
+| GET | `/projects/{p}/indexes` | 分页查看索引和覆盖页数 |
+| POST | `/projects/{p}/search` | 检索项目资料，`resources` 显式加入 `chunks` 可查正文 |
+| GET | `/projects/{p}/queries` | 查询历史、检索模式与覆盖信息 |
+| GET | `/projects/{p}/sources/{kind}/{id}` | 按 `evidence` 或 `chunks` 记录 ID 重开原始片段和上下文 |
+| GET | `/projects/{p}/sources/{kind}/{id}/preview.png` | 核对相同定位并返回对应 PDF 物理页图像 |
+| POST | `/projects/{p}/evidence` | 保存摘录，可用查询参数 `expected_artifact_id` 防止快照切换 |
 | POST | `/projects/{p}/claims` | 登记主张，可关联已有证据 |
-| GET | `/projects/{p}/{resource}` | 列出 artifacts/papers/evidence/claims |
+| GET | `/projects/{p}/{resource}` | 列出 artifacts/papers/evidence/claims/method_cards |
 | GET | `/projects/{p}/{resource}/{id}` | 查询同项目记录 |
 | GET | `/projects/{p}/report` | 下载确定性 Markdown 报告 |
+| GET | `/projects/{p}/exports/comparison.csv` 或 `/projects/{p}/exports/references.bib` | 下载项目比较矩阵或版本引用 |
+| POST / GET | `/projects/{p}/experiments` | 创建或列出实验，详见[修订与导出](research-protocols.md)和[阶段与清单](research-workflows.md) |
 
 列表参数 `limit=1..200`（默认 50）、`offset=0..2^63-1`。文本参数 `page>=1`、`offset=0..2^63-1`、`limit=1..20000`（默认 20000）；返回 `next_offset`、`truncated`、内容范围及解析器版本。报告在单个数据库快照中读取关联记录，每类最多 1000 条，超限返回 422，不静默漏掉后续条目。
 
@@ -135,7 +143,8 @@ with httpx.Client(base_url="http://127.0.0.1:8000/api/research", timeout=30) as 
 - 资料导入：只接受沙箱内相对路径，拒绝绝对路径、越界与指向沙箱外的符号链接。支持 PDF、UTF-8 TXT/Markdown/CSV/JSON/JSONL；默认文件上限 20 MiB。文件类型依据后缀声明，解析在读取时验证。
 - 快照：同一项目中相同 hash 返回同一 Artifact，保留首次文件名和 MIME 类型。修改源文件会产生新快照；读取或下载前校验归档文件的大小与 hash。
 - 论文版本：arXiv ID 不含版本后缀，`version` 规范为 `vN`，URL 必须指向该版本；DOI 使用规范 ID 并转小写。版本首次导入后元数据不可覆盖，可从仅元数据状态补绑一次资料。专用 arXiv 全文入口允许把 metadata/abstract 提升为已校验 PDF，并保留 `abstract_artifact_id`；notes 或已有其他全文不会被替换。更改标题/作者等会返回冲突；没有通用编辑和删除接口。
-- 内容范围：绑定资料必须同时声明 `abstract/full_text/notes`；这是导入者声明，不是自动判断。`read_scope=metadata` 表示尚未提取；`selected_pages` 和 `read_pages` 只表示返回过这些页的片段，不代表全文阅读。
+- 绑定资料时声明 `abstract/full_text/notes`。`read_scope=metadata` 表示当前快照尚无已读页记录。`selected_pages` 和 `read_pages` 记录读过片段或保存过证据的页。归档、索引和检索均不增加已读页。升级为 PDF 后，摘要第 1 页不计入 PDF 页码，历史归属不明的页保留在 `unattributed_read_pages`。
+- 保存证据时，同一版本、同一快照、同页的相同规范摘录会复用原证据。已保留的摘要和 PDF 可各有一份相同引文。重开证据时校验原快照、SHA-256、页码、字符范围及实际文本，打开旧摘要不会修改当前 PDF 的阅读记录。
 - 定位：PDF 使用从 1 开始的物理页号；文本文件只有逻辑页 1。空白统一为单个空格后精确匹配，记录规范文本中的 Unicode 字符偏移（左闭右开）、源文件 hash、摘录 hash 和解析器版本。重复摘录默认取该页首次匹配位置。
 - 核验：`locator_verified=true` 仅证明摘录在导入资料中。Claim 的 `fact/inference/hypothesis` 是调用方分类，`supports/refutes/background` 是声明的关联；`verification_status` 始终为 `unverified`，API 拒绝伪造已核验状态。没有证据的主张会在报告中注明。
 - 解析限制：不支持 OCR、密码 PDF 或结构化表格识别，解析失败不产生证据；资料导入不执行文件内容。当前无后台解析任务或沙箱进程，适合有限大小的本地可信资料。
@@ -164,11 +173,17 @@ shutil.copytree("data/research-artifacts", backup / "research-artifacts")
 ## 7. 验收与接续工作
 
 ```bash
-python -m pytest -q tests/test_research_foundation.py
+python -m pytest -q tests/test_research_foundation.py tests/test_research_provenance.py
+python -m pytest -q tests/test_research_indexes.py tests/test_research_hybrid_search.py tests/test_research_sources.py
+python -m pytest -q tests/test_research_workspace.py tests/test_research_comparison_ui.py tests/test_research_protocol_ui.py
 python -m pytest -q
 ```
 
-当前验收覆盖持久化重启、迁移回滚、并发去重、项目隔离、路径和大小限制、损坏资料、版本绑定、PDF 页定位、未核验状态与 PPO 样例。测试只证明工程契约；不证明模型科研质量、训练可复现性或 PPO 性能。
+V2.2 的检索和来源测试覆盖迁移、重启复用、项目隔离、损坏与扫描件、重建、向量降级、旧摘要重开和 PDF 原页定位。V2.1 的[双模式离线回归](evaluation-v21.md)可用 `python -m evals.runner --offline-both --output evals/runs/v21-pair` 运行，使用新的输出目录。两类测试均以工程契约为目标。
+
+[验收清单](rl-research-assistant-improvement-plan.md#m1-acceptance-backlog)区分工程回归、真实论文人工标注与多任务人工语义评审。下述 2026 年 9 月的 DQN 单任务采用当时的评分规则。新版 `research-model-dqn-v2` 增加成功顺序、同一快照同页引用和答案约束，需独立运行并保留结果。
+
+### 2026 年 9 月历史记录
 
 M0/R01 历史验收（2026-09-20）：科研专项 38 passed；全量 443 passed、3 skipped，保留一个既有 Starlette/AnyIO 弃用警告。独立审查复核通过；CLI 样例、SQLite backup/restore、归档 hash 和报告一致性已验证。基线测试同时修正了一处 fakeredis 空 Stream 同毫秒复用 ID 的夹具问题，Redis 生产实现未改动。
 
@@ -186,7 +201,7 @@ M1 真实供应商验收脚本（2026-09-20）：新增隔离的公开 DQN `1312
 
 工具白名单复测使用同一论文和验收标准，只暴露 4 个必需工具：5 次模型调用、4 次工具调用、18,143 tokens，一次通过，较前次总 token 减少约 69.7%。这说明工具 Schema 是主要上下文成本之一；该白名单仅用于固定验收运行，不改变 Web 默认工具集。
 
-Web Agent 工具、R02 的结构化 arXiv 元数据/摘要导入、R03 的受控 PDF 快照/页级读取、fixed 10/30 工程门槛、一个真实模型非 PPO 任务、持久查询历史、项目混合检索、比较/引用导出以及 Library/Evidence Inspector 最小界面已经落地。2026-09-22 已新增 R04 方法卡和协议草稿首个切片；同日继续交付 M2 结构化交接、分级复现清单及两份应用 Skill。同日又补充 SB3 2.7.0 静态参数子集与环境/data/依赖锁 Artifact 指纹。下一步是实际任务评测和更完整的后端语义契约。M1-A01—A05 的分块索引、人工标注、多任务语义评测、来源导航和前端模块拆分仍未完成。R05 的 seed-aware 统计尚未实现。算法特定规则和执行命令通过适配器提供，验收必须同时覆盖非 PPO 任务和不涉及训练的文献任务。
+2026-09-22 接续 R04。此前已交付 Web Agent 工具、R02/R03 导入、固定 10/30 工程集、DQN 单例、持久检索、比较与引用导出、Library/Evidence Inspector 最小界面。当日新增方法卡、不可变协议草稿、M2 结构化交接、分级复现清单和两份应用 Skill，随后补充 SB3 2.7.0 静态参数子集和环境、数据、依赖锁 Artifact 指纹。当时科研 Schema 为 v5，Web 科研工具共 30 个。
 
 M1 检索切片验收（2026-09-20）：6 项查询/迁移契约、90 项科研组合回归通过；最终全量 495 passed、3 skipped，保留同一个依赖警告。Docker 在持久 `/data` 上应用迁移 `[1,2]`，真实 `qwen3.7-text-embedding` 返回 1024 维向量；两篇 synthetic 元数据的重复混合查询保持同一首位结果、2 个候选缓存和 2 条查询历史，API 重启后历史仍可读取。该验收不表示 PDF 全文已建立向量索引或结果经过人工语义判定。
 
@@ -207,10 +222,10 @@ M1 Library/Evidence Inspector 验收（2026-09-20）：前端专项 109 passed�
 | `research_import_artifact` | 从已配置沙箱的相对路径保存快照 |
 | `research_import_paper` | 登记来源版本并可绑定项目资料 |
 | `research_search_arxiv` | 结构化搜索明确版本、摘要、日期和分类 |
-| `research_search_project` / `research_list_queries` | 检索项目已有记录并复查持久查询历史 |
+| `research_search_project` / `research_list_queries` | 检索项目记录与已索引的 PDF 页段，复查持久查询历史 |
 | `research_import_arxiv` | 重新查询精确版本并保存摘要快照 |
 | `research_import_arxiv_full_text` | 下载并校验精确版本 PDF，保存全文快照 |
-| `research_list_records` / `research_get_record` | 查询项目的 artifacts/papers/evidence/claims |
+| `research_list_records` / `research_get_record` | 查询项目的 artifacts/papers/evidence/claims/method_cards |
 | `research_read_page` | 返回页片段、来源 hash、范围及 next_offset |
 | `research_create_evidence` | 校验摘录真实存在于指定资料页 |
 | `research_create_claim` | 保存证据关联与待核验主张 |
@@ -222,9 +237,9 @@ M1 Library/Evidence Inspector 验收（2026-09-20）：前端专项 109 passed�
 
 > 列出已有研究项目。如果没有“DQN 评估协议比较”，按这个主题创建一个项目。将沙箱里的 notes.txt 归档为本地资料 v1，范围标为 notes。阅读资料，摘录一条确实存在的原文，保存为待核验主张并导出证据报告。这次只整理文献。
 
-实际模型是否正确执行需要任务评测；Stub 不会自行理解并规划这个新流程。工具不绑定 PPO，也不自动选择训练任务。已有项目时最好在消息中给出目标 `project_id`；会话没有隐含的全局当前项目。除了创建/列出项目，每个工具都要求显式项目 ID，证据与资料关联由服务端校验。
+实际模型是否正确执行需要任务评测；Stub 不会自行理解并规划这个新流程。工具不绑定 PPO，也不自动选择训练任务。已有项目时最好在消息中给出目标 `project_id`；会话没有隐含的全局当前项目。除创建或列出项目及在线检索 arXiv 外，项目内工具都要求显式项目 ID，证据与资料关联由服务端校验。
 
-分页列表默认 50、最多 200 条；页读取最多 20000 字符，`next_offset` 非空时继续读取。通用 `resource` 接受 artifacts/papers/evidence/claims/method_cards 五种集合，混合检索仍只搜索 papers/evidence/claims；额外输入字段和 `verification_status=verified` 被拒绝。错误保留 `research_not_found`、`research_invalid`、`research_conflict` 等领域代码，模型应先核对来源和参数。创建项目、证据与主张尚无业务幂等键；Gateway 不自动重试这些领域失败，超时后需先查询是否已经写入，避免重复创建。
+分页列表默认 50、最多 200 条；页读取最多 20000 字符，`next_offset` 非空时继续读取。通用 `resource` 接受 artifacts/papers/evidence/claims/method_cards 五种集合。请先从工作台或 API 为 PDF 建立索引，`research_search_project` 才能查找相应的 `chunks`。额外输入字段和 `verification_status=verified` 被拒绝。错误保留 `research_not_found`、`research_invalid`、`research_conflict` 等领域代码，模型应先核对来源和参数。创建项目、证据与主张尚无业务幂等键；Gateway 不自动重试这些领域失败，超时后需先查询是否已经写入，避免重复创建。
 
 同一链路保留工具结果、会话消息和现有 Trace（按 Trace 配置采集）。`locator_verified` 仅证明摘录定位；`verification_status` 固定为 `unverified`。导出报告返回正文，不创建额外文件；二进制资料下载仍走 API。
 
@@ -234,22 +249,34 @@ M1 Library/Evidence Inspector 验收（2026-09-20）：前端专项 109 passed�
 
 ### Research 工作区
 
-左侧 `Research` 导航按项目加载 Library 与 Evidence Inspector。Library 显示精确论文版本、资料范围、已读取页和 Evidence 数量；Evidence Inspector 展示原文摘录、物理/逻辑页定位以及关联 Claim 的关系和 `unverified` 状态。项目切换只有在 papers/evidence/claims 三类记录全部成功返回后才提交，刷新或局部请求失败会保留当前已加载数据。
+从左侧 **Research** 选择或创建项目，操作说明见[工作台指南](research-workspace-v22.md)。
 
-工作区提供比较 CSV、BibTeX 和 Markdown 报告的下载入口，并允许按带 `vN` 的精确 arXiv ID 导入摘要或完整 PDF。失败时 ID 与范围保持不变、控件恢复可用，可直接重试；重复提交仍由服务端版本与 Artifact 去重契约处理。该界面不提供 Claim 已核验按钮，也不会把资料导入状态解释为已阅读或已验证。
+| 区域 | 可做的事 |
+| --- | --- |
+| 文献库 | 导入精确 arXiv 版本的摘要或完整 PDF，查看已读页和索引覆盖，建立或重建索引。失败时可保留输入重试。 |
+| 检索 | 在项目内查找已存记录和已索引正文，复用最近查询，或切换到 arXiv 在线搜索并导入。 |
+| 主张与证据 | 经关联证据定位来源，打开高亮片段与上下文。有 PDF 时可核对物理页。可从阅读器保存原文摘录和待核验主张。 |
+| 论文对比 | 选择 2–4 个论文版本，对照阅读范围、证据、主张和缺项，导出所选 CSV。项目级 CSV、BibTeX 和 Markdown 报告单独提供。 |
+| 实验协议 | 用表单或完整 JSON 编辑草稿、静态检查并保存不可变版本。查看版本差异、阶段详情和复现清单，按版本导出。 |
+
+编辑协议时，其他窗口已保存新版本会触发 409 冲突。请核对最新版本后再决定是否以本地内容修订。输入暂存于当前页面，关闭或刷新前请保存。
 
 ### 项目混合检索与查询历史
+
+先在「文献库」点击「索引全文」，或调用 `POST /api/research/projects/{project_id}/papers/{paper_version_id}/index`，无需请求体。重复请求复用索引。重建可加 `?rebuild=true`，失败保留原索引。正文仅覆盖 PDF 中成功提取文字的页面。存储内容、长度上限和错误处理见[索引说明](research-indexes-v22.md)。
 
 ```http
 POST /api/research/projects/{project_id}/search
 Content-Type: application/json
 
-{"query":"value learning control","resources":["papers","evidence","claims"],"semantic":true,"limit":10}
+{"query":"value learning control","resources":["papers","evidence","claims","chunks"],"semantic":false,"limit":10}
 ```
 
-检索范围严格限制为一个项目已保存的 PaperVersion、EvidenceSpan 和 Claim。论文候选使用元数据与已保留的文本摘要/notes；Evidence 和 Claim 使用原记录文本。系统不会为检索遍历 PDF 全文，也不会把命中页写入 `read_pages`。词法分数始终可用；`semantic=true` 时批量生成候选向量并组合排序，候选向量按项目、资源、记录、文本 SHA-256 和 embedding 模型缓存。查询向量不缓存。
+工作台的「项目内」默认对这四类记录做本地词法检索。API 和 `research_search_project` 为兼容旧请求，默认只查 `papers`、`evidence`、`claims`，且 `semantic` 默认为 `true`。只查索引正文可指定 `"resources":["chunks"]`。使用聊天工具时还需传 `project_id`。
 
-响应中的 `mode` 为 `hybrid`、`lexical` 或 `lexical_fallback`，`semantic_available` 明确说明本次是否使用了语义分数。Embedding 网络、模型或维度异常只降级本次排序；查询和返回的 `resource:record_id` 仍写入 SQLite v2，可通过 `GET /api/research/projects/{project_id}/queries` 或 `research_list_queries` 分页复查。命中结果不改变 Claim 的 `unverified` 状态，也不表示语义蕴含已由人工确认。每类候选首版最多读取 1000 条，单次返回最多 50 条。
+词法检索分批遍历选定资源，每次最多返回 50 条。启用语义排序后，查询和词法排名前 64 条中的未缓存文本会发送给配置的嵌入服务，每条最多取前 2,000 字符。候选向量按项目、资源、记录、文本摘要和模型复用，查询向量不缓存。嵌入异常时返回词法结果和警告。
+
+使用 `GET /api/research/projects/{project_id}/queries` 或 `research_list_queries` 分页复查。`mode` 区分 `lexical`、`hybrid` 和 `lexical_fallback`。检查 `coverage` 和 `warnings` 可识别跳过的资料、不完整索引和语义截断。用返回的 `resource` 和 `record_id` 重开 `chunks` 或 `evidence` 命中时，服务端会重新核对原始资料。
 
 ### 结构化 arXiv 检索、摘要与全文导入
 
@@ -281,7 +308,7 @@ Content-Type: application/json
 {"arxiv_id":"2401.00001v2"}
 ```
 
-服务端只构造官方 arXiv PDF URL，跟随重定向后再次校验来源；使用 `RESEARCH_MAX_ARTIFACT_BYTES` 同时检查声明长度和实际流式字节数，再检查 MIME、`%PDF-` 标识、加密状态、页数和 PyMuPDF 可解析性。校验完成前不创建 Artifact 或改变论文绑定。摘要已存在时，PDF 成为活动资料并把旧快照保留在 `abstract_artifact_id`；重复调用返回同一 PDF Artifact。`content_scope=full_text` 仅说明完整 PDF 文件已归档，`read_pages` 才表示实际返回过的物理页；扫描页仍需要外部人工/OCR 处理。
+服务端只构造官方 arXiv PDF URL，跟随重定向后再次校验来源；使用 `RESEARCH_MAX_ARTIFACT_BYTES` 同时检查声明长度和实际流式字节数，再检查 MIME、`%PDF-` 标识、加密状态、页数和 PyMuPDF 可解析性。校验完成前不创建 Artifact 或改变论文绑定。摘要已存在时，PDF 成为活动资料并把旧快照保留在 `abstract_artifact_id`；重复调用返回同一 PDF Artifact。`content_scope=full_text` 仅说明完整 PDF 文件已归档。`read_pages` 记录当前快照已返回过片段或保存过定位证据的物理页。扫描页需要人工读取或外部 OCR 处理。
 
 ### 离线对话链路验收
 
@@ -302,11 +329,13 @@ python -m pytest -q tests/test_research_evidence_acceptance.py
 真实供应商非 PPO 任务单独运行：
 
 ```bash
-python -m evals.research_model_acceptance --output evals/runs/research-model-dqn-v1
+python -m evals.research_model_acceptance --output evals/runs/research-model-dqn-v2
 python -m pytest -q tests/test_research_model_acceptance.py
 ```
 
-运行器拒绝 Stub 和覆盖已有目录，使用独立数据库、Artifact、沙箱和 Trace。它固定公开 `1312.5602v1` PDF 后让模型完成四个指定科研工具动作，再从数据库检查 page 1 覆盖、逐字定位、Evidence→Claim 关联和 `unverified` 状态。失败运行同样保留 `task.json`、`answer.md`、`report.md`、`trace.jsonl`、`research.db` 和 `manifest.json`；认证失败、缺少工具调用或空答案都会失败并以非零状态退出。manifest 不保存 API Key 或 Base URL。
+该任务需联网及有效模型配置，拒绝 Stub 和覆盖已有目录。运行器固定公开 `1312.5602v1` PDF，检查成功调用顺序，包括读取第 1 页前 6,000 字符、保存该范围内的摘录、用 `supports` 关联待核验事实和导出报告。回答须给出同一对 Evidence 与 Claim 的完整 ID，说明核验状态与实际阅读范围。失败时保留诊断和可用产物，返回非零退出码。详见[文献任务评分](evaluation-v21.md#文献任务)。
+
+### 离线对话样例的输出
 
 使用新的输出目录，重复路径会拒绝覆盖。该样例通过 AgentRuntime 真正执行 7 次工具调用，依次从返回值取得项目、资料、论文版本和证据 ID。产物包括 `conversation.json`、`report.md`、`trace.jsonl`、`manifest.json`、`research.db`、来源和快照。manifest 保存报告 hash，以及 scripted_model、synthetic_sources、training_executed 等明确标记。
 

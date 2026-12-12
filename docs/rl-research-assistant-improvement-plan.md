@@ -2,11 +2,13 @@
 
 编写日期：2026-09-20
 
-代码基线：`78a1848`（Redis Stream 迁移已合入 main）
+初版代码基线为 `78a1848`，当时 Redis Stream 迁移已合入 main。以下进度更新至 2026-12-12。
 
-文档状态：分阶段实施中。M0/R01 基础与 M1 的文献、证据、检索、导出及最小工作区已交付；M1 整体仍未通过全部验收，明确待办见第 13 节 M1-A01—A05。2026-09-22 接续 R04，新增方法卡、ExperimentSpec 草稿、不可变 revision、差异/导出和确定性校验，后续 M2 切片再新增结构化交接、分级复现清单与两份应用 Skill；当前科研 Schema 为 v5，Web 科研工具共 30 个。使用方式见 [科研基础说明](rl-research-foundation.md)及 [R04 协议说明](research-protocols.md)。M2 已有[交接与清单记录](research-workflows.md)；已增加 [SB3 2.7.0 静态检查子集与环境/数据/依赖锁指纹](research-backends.md)；自动调度、统计和训练模块仍未交付。
+**V2.1 已交付，V2.2 正在建设科研工作台。** 从[科研基础说明](rl-research-foundation.md)启用服务，进入 [Research 工作台](research-workspace-v22.md)。V2.1 修正[队列交付归属](redis-stream-queue-migration-plan.md)、[工具结果核对](hitl-tool-governance.md)、[来源与有效参数校验](research-provenance-v21.md)和[评测规则](evaluation-v21.md)。V2.2 将科研 SQLite 升至 v7，增加 [PDF 索引与原文定位](research-indexes-v22.md)，支持按项目检索、核对引用、比较论文、编辑协议和查看复现清单。
 
-产品方向是 **通用 Agent + 可复用的强化学习科研能力**。用户选择的 **PPO 单智能体复现与实验分析** 仅是首个验收样例，不是产品定位或后续研究范围。当前样例只包含公开论文元数据、摘要短摘录与合成指标，训练、实验协议管理和统计分析尚未执行或实现。
+M1 尚待真实论文人工标注与多任务人工语义评审，具体进度见[第 13 节](#m1-acceptance-backlog)。M2 已交付[方法卡与不可变协议草稿](research-protocols.md)、[交接与分级清单](research-workflows.md)、两份应用 Skill 以及 [SB3 静态检查子集与资料指纹](research-backends.md)。独立 Redis Worker 尚未接入科研服务。训练执行、自动调度与多 seed 统计仍在规划中。
+
+产品方向是 **通用 Agent + 可复用的强化学习科研能力**。首个 **PPO 单智能体复现与实验分析** 样例使用公开论文元数据、摘要短摘录与合成指标，未运行训练或统计分析。其他算法和环境由研究任务指定。
 
 适用对象：希望用 ReAgent 支持强化学习文献调研、论文复现、实验设计、训练管理、结果分析与报告整理的个人研究者或小型课题组。
 
@@ -68,26 +70,26 @@ v0.1 用已有文件完成此场景；v0.2 才让工作台实际启动训练。�
 - Agent 从用户任务确定目标并选择工具；用户只要求调研或分析时，不自动改写成训练或复现任务。
 - 方法卡与实验协议使用公共字段，算法特定参数、校验规则及执行命令通过可扩展配置或适配器表达。
 - 验收至少覆盖：一个不涉及训练的文献比较任务、一个非 PPO 的资料与实验协议任务、一个由用户提供结果的分析任务。PPO Demo 成功不能单独证明通用科研能力已经完成。
-- 当前交付包含数据与证据 API，以及 Web Agent 工具接入；脚本验收只证明工程链路，真实模型自主研究质量尚未评测。后续逐步扩展文献、协议、分析和训练模块。
+- 当前可在 Web 工作台或聊天中管理文献与实验协议。脚本验收和单个 DQN 工具任务仅覆盖各自的工程契约，真实模型自主研究质量仍需多任务评审。
 
 <a id="current-capabilities"></a>
 
 ## 2. 当前代码基础与真实缺口
 
-以下为基线源码静态核对结果。上一轮交付记录为 `405 passed, 3 skipped`，属于通用工程回归结果；本次文档编写未重跑，也不把该数字作为科研能力指标。
+初版依据 `78a1848` 的静态核对与当时的 `405 passed, 3 skipped` 工程回归编写。下表已按 V2.1 和 V2.2 更新。历史测试数量不衡量科研质量。
 
 | 领域 | 当前已有基础与代码入口 | 需要新增或改造 |
 | --- | --- | --- |
 | LLM 执行 | [AgentRuntime](../app/agent/runtime.py)，ReAct、Plan-and-Execute、会话与检查点 | 可长期恢复的科研任务状态、阶段产物与验收门槛 |
-| 文献检索 | 兼容 arXiv 入口及项目化结构搜索、版本导入、查询历史与混合检索 | 批量导入、PDF 页段索引、比较矩阵、BibTeX 导出与专用 Library UI |
-| PDF 阅读 | [documents.py](../app/tools/builtin/documents.py) 可按页读取本地 PDF，输出有长度限制 | 页/段落级索引、读取覆盖记录、表格/公式证据定位与提取质量提示 |
+| 文献检索 | [科研服务](../app/research/service.py)提供精确版本导入、持久查询、混合检索、比较 CSV 和 BibTeX 导出 | 批量导入、真实文献人工标注和检索质量评审 |
+| PDF 阅读 | [版本化页段索引](research-indexes-v22.md)、快照阅读范围、证据原文重开和 PDF 页预览 | OCR、表格与公式证据定位、提取质量评估 |
 | 通用统计 | [analyze.py](../app/tools/builtin/analyze.py) 支持 CSV/JSON 分组与行级统计 | RL 结果 Schema、seed 层级、预算对齐、区间估计、缺失/失败运行处理 |
 | 多 Agent | [profiles.py](../app/orchestrator/profiles.py)、[runner.py](../app/orchestrator/runner.py) 已有角色白名单和依赖调度 | 科研输出契约、工件引用、独立审查、持久化等待；当前依赖上下文主要拼接答案文本 |
-| 工具治理 | [gateway.py](../app/tools/gateway.py)、[policy.py](../app/tools/policy.py) 有校验、权限和确认决策类型 | 真实审批记录、预算授权、恢复入口；当前策略文件明确说明没有交互式人工确认通道 |
-| 异步队列 | [producer.py](../app/queue/producer.py) 已有 Stream、ACK、PEL、claim、attempt/终态保护 | 长任务租约隔离、训练端幂等、持久记录与消息一致性、真实 Redis 故障测试 |
-| 前端执行 | [execution/models.py](../app/execution/models.py)、[web.py](../app/api/web.py) 有执行记录、SSE、回放、取消 | Project、Paper、Experiment、TrainingRun、比较与证据面板；Web 执行取消不等同于取消外部训练 |
+| 工具治理 | [工具审批与调用账本](hitl-tool-governance.md)支持执行前确认和结果不确定时的人工核对 | 面向训练预算与协议哈希的限范围授权 |
+| 异步队列 | [Stream 交付保护](redis-stream-queue-migration-plan.md)检查投递归属、attempt 和终态，拒绝同键异请求 | 科研 Worker 接线、训练端幂等、持久业务记录与消息一致性及故障演练 |
+| 前端执行 | [执行记录与 SSE](../app/api/web.py)支持回放和取消。[科研工作台](research-workspace-v22.md)按项目管理文献、证据和协议 | TrainingRun 管理、外部训练取消与状态对账 |
 | 记忆 | [memory/](../app/memory/) 有 SQLite 向量检索与事实提炼 | 按项目隔离，区分原始来源、确认结论和临时推断，保留失效/更新关系 |
-| 评测 | [evals/](../evals/) 有通用任务与回归框架 | 科研任务集、统计陷阱集、引用核验、专家标注、成本与质量联合评价 |
+| 评测 | [双模式离线回归](evaluation-v21.md)、合成证据集与公开 DQN 任务评分器 | 真实论文、多任务人工评审、统计陷阱集、成本与质量联合评价 |
 | 训练执行 | [code_exec.py](../app/tools/builtin/code_exec.py) 为受限通用代码工具 | 独立训练 Runner、进程/容器/作业句柄、资源限额、checkpoint 恢复协议 |
 
 工程原则：延用现有 FastAPI、Pydantic、SQLite、Redis 和工具框架。先新增清晰的科研业务模块，避免同时改写整个 Agent 引擎、替换前端框架或引入训练集群。
@@ -431,11 +433,13 @@ resume(run_id, new_attempt_id, checkpoint_ref) -> StableJobHandle
 - 未来接 Slurm/其他系统时，先明确其原生或适配层幂等机制；仅在客户端加 Redis 锁不够。
 - API 进程通过 Controller 管理执行端；浏览器和 LLM 不直接持有 SSH、Docker socket 或 GPU 调度权限。
 
-### 9.2 对当前 Stream 实现的前置加固
+### 9.2 Stream 交付保护与训练前置条件
 
-已完成的 Stream 迁移可复用，但接正式训练前需要处理下列静态审查发现。这里列的是后续实施项，本次没有复现或修复这些问题。
+V2.1 已在普通 Agent 队列中加入交付凭证。Worker 每次开始、续约、提交、重试及确认时核对消息、消费者、投递次数和 attempt，被接管后旧凭证失效。相同请求键绑定不同请求会返回 409。详见[迁移与接管回归](redis-stream-queue-migration-plan.md)。独立训练执行器仍需持久化运行记录、执行端幂等和租约代次保护。
 
-| 优先级 | 当前观察 | 面向科研训练的改进与验收 |
+下表保留 2026-09-20 初版的静态审查记录与训练验收目标。前两行的通用队列风险已在 V2.1 处理，训练端仍需单独验收。
+
+| 优先级 | 初版观察 | 面向科研训练的改进与验收 |
 | --- | --- | --- |
 | P0 | heartbeat 用 XCLAIM min_idle_time=0 指回原 consumer | 原 Worker 恢复时可能夺回已转交消息；原子检查当前 owner 后才续约，失去租约就停止提交控制结果 |
 | P0 | finish/retry 主要校验 attempt/终态 | 同 attempt 被接管时仍缺 owner/generation 隔离；引入 lease_epoch/fencing token，旧代不能改状态、重试或 ACK 活跃新代 |
@@ -553,7 +557,7 @@ wall_time_s,source_artifact_id
 
 ## 11. API、工具与前端改进
 
-本节路径和工具名均为拟新增契约，不代表当前已有。
+本节保留目标设计，部分功能已按其他路径实现。当前可调用接口以 [API 目录](rl-research-foundation.md#4-接口目录)、[聊天工具](rl-research-foundation.md#research-chat-tools)及服务的 `/docs` 为准。
 
 ### 11.1 API
 
@@ -642,7 +646,7 @@ MLflow 能记录参数、指标和工件，可作为外部跟踪系统；科研�
 
 ### M1：论文库与可追溯证据（6–9 人日）
 
-进度（2026-09-20）：工具接入、R02 结构化元数据/摘要、R03 受控 arXiv PDF 快照、SQLite v2 持久查询/混合检索、项目级比较 CSV/BibTeX 导出及 Library/Evidence Inspector 最小界面已实现，参见 [Web 聊天科研工具](rl-research-foundation.md#research-chat-tools)。精确版本复核、摘要保留、受限 PDF 校验、物理页读取、项目隔离、embedding 缓存/降级和 researcher 白名单均有离线契约；Docker 已验证真实 1024 维 embedding、两篇项目论文排序、重复查询缓存和重启后历史。fixed 10/30 工程集和 DeepSeek 非 PPO 任务也已通过。固定任务工具白名单把总 token 从 59,893 降至 18,143。多任务人工语义评测和 PDF 分块索引仍未完成，不能将整个 M1 标为完成。
+历史进度（2026-09-20）：工具接入、R02 结构化元数据/摘要、R03 受控 arXiv PDF 快照、SQLite v2 持久查询/混合检索、项目级比较 CSV/BibTeX 导出及 Library/Evidence Inspector 最小界面已实现，参见 [Web 聊天科研工具](rl-research-foundation.md#research-chat-tools)。精确版本复核、摘要保留、受限 PDF 校验、物理页读取、项目隔离、embedding 缓存/降级和 researcher 白名单均有离线契约；Docker 已验证真实 1024 维 embedding、两篇项目论文排序、重复查询缓存和重启后历史。fixed 10/30 工程集和 DeepSeek 非 PPO 任务也已通过。固定任务工具白名单把总 token 从 59,893 降至 18,143。当时多任务人工语义评测和 PDF 分块索引尚未交付。
 
 任务：
 
@@ -652,7 +656,7 @@ MLflow 能记录参数、指标和工件，可作为外部跟踪系统；科研�
 - 混合检索、项目过滤、比较矩阵与 Markdown/BibTeX 导出。
 - Library + Evidence Inspector 最小界面，至少一个可恢复的导入工作流。
 
-主要落点：`app/research/literature/`、`app/research/evidence.py`、`app/api/research.py`；复用现有 research/documents 工具。
+当前实现位于 [app/research/](../app/research/)、[科研路由](../app/api/research.py)和[工作台模块](../app/static/research.js)。
 
 验收：
 
@@ -664,21 +668,23 @@ MLflow 能记录参数、指标和工件，可作为外部跟踪系统；科研�
 
 <a id="m1-acceptance-backlog"></a>
 
-#### M1 未完成验收任务（2026-09-22 核对，继续 R04 不等于关闭 M1）
+#### M1 验收进度（2026-12-12）
 
-以下任务均为 **未完成**。只有对应证据齐全并可复跑时才勾选；synthetic 集、单个 DQN 工具任务和静态字符串测试不能替代其他层次的验收。
+2026-09-22 核对时以下五项均未关闭。勾选代表对应工程验收已有可复跑证据。真实论文标注、模型语义评审与技术回归分别记录。
 
-- [ ] **M1-A01 · PDF 分块索引与检索。** 按不可变版本/hash 保存页号、字符范围和分块；支持重建、重启恢复、项目隔离与 embedding 故障降级。验收：查询命中能回到原 PDF 页及片段；摘要/部分页/全文索引范围明确；重复索引不重复创建记录；损坏/扫描 PDF 不生成伪文本。交付索引迁移、离线错误 fixtures 和可重开的定位清单。
+- [x] **M1-A01 · PDF 分块索引与检索。** v7 按版本和快照 SHA-256 保存页号、字符范围与页段，查询记录可按命中 ID 重开上下文及 PDF 物理页。[索引测试](../tests/test_research_indexes.py)和[来源测试](../tests/test_research_sources.py)覆盖迁移、重复建索引、重启、重建失败回滚、项目隔离、语义降级、部分文字页、扫描件、损坏文件及定位核对。复跑方式见[索引说明](research-indexes-v22.md#离线回归)。
 - [ ] **M1-A02 · 真实资料人工标注的 10/30 门槛。** 固定 10 篇真实版本论文、30 条人工标注关键主张，记录标注者、定位和预期支持/反驳/证据不足判断。验收：30 个定位逐一重开并核对原文，版本去重/新版本引用正确；记录人工语义判断与分歧，不能用 `locator_verified` 自动升级科学核验状态。保留现有 synthetic 工程集，两类证据分别报告。
 - [ ] **M1-A03 · 多任务自然语言与人工语义评测。** 至少覆盖自然语言文献比较、非 PPO 资料/协议任务，并验证同一套通用工具由任务驱动调用。验收：保存任务、工具 Trace、持久记录、带引用答案、人工正确性/缺口评审和 token/耗时；不把固定四动作 DQN 单例当成通用能力达标；失败任务也保留结果。新增协议能力需独立的真实任务证据，不能借用旧文献单例。
-- [ ] **M1-A04 · Claim 到来源页的可操作导航。** 从主张打开其 Evidence，再打开对应项目/版本/hash 的原始资料及页定位，并能返回原上下文。验收：真实 DOM/浏览器覆盖无全文、坏 hash、跨项目拒绝、项目切换时的迟到响应和移动视口；目前的摘录与页号卡片只算展示，不算来源页导航完成。
-- [ ] **M1-A05 · 科研前端模块拆分。** 将 Research 的状态/加载/导入/渲染从 `app/static/app.js` 拆成独立模块并保留清晰调用边界。验收：科研和聊天行为回归、资源加载顺序/cache 版本、重复初始化、导入失败保留输入、选择竞争及桌面/移动浏览器流程通过；拆分不能改变 SSE/执行状态或扩大数据读取范围。
+- [x] **M1-A04 · Claim 到来源页的可操作导航。** 从主张经证据重开原始快照，核对高亮、上下文及可用的 PDF 原页，关闭后返回工作台。[浏览器回归](../tests/test_research_reader_ui.py)覆盖摘要、第 201 条证据、校验失败、跨项目拒绝、迟到响应和 390 像素视口。[来源测试](../tests/test_research_sources.py)独立验证实际文件和项目边界。
+- [x] **M1-A05 · 科研前端模块拆分。** 项目加载、导入、检索与渲染已移出 `app/static/app.js`，由[工作台](../app/static/research.js)、[阅读器](../app/static/research-reader.js)、[论文对比](../app/static/research-comparison.js)和[协议面板](../app/static/research-protocols.js)分工处理。[工作台测试](../tests/test_research_workspace.py)覆盖加载顺序、重复渲染、跨页关联、项目切换与执行状态。导入、聊天、SSE 及桌面和手机流程见[回归记录](research-workspace-v22.md#回归检查)。
 
-独立集成待办：**I01 · Redis Worker 科研工具接线**，仍未完成。验收需启用/禁用开关、Worker 生命周期/项目隔离，以及真实 Redis 任务调用科研工具并持久化的证据；当前 Web 注册和普通 Worker 消息成功均不能关闭该项。
+- [ ] **I01 · Redis Worker 科研工具接线（独立集成项）。** 需验收开关、Worker 生命周期与项目隔离，并通过真实 Redis 任务调用科研工具、核查持久化结果。现有 Web 注册和普通队列任务未覆盖这条路径。
 
 ### M2：实验协议与复现助手（5–7 人日）
 
-进度（2026-09-22）：R04 首个协议切片已实现来源关联的方法卡、内嵌假设草稿、ExperimentSpec 持久化、确定性缺项/冲突检查、预算估算、不可变 revision、规范 hash、CAS 修订和 API/Web 工具导出。支持不完整草稿，但不接受跨项目/不存在的引用。所有版本保持 `draft`，`checks_passed` 不表示科学核验或训练授权。方法卡代码映射仅保存声明的固定提交/文件/符号，不读取或验证外部仓库。同日新增 ResearchStepResult、复现/实验设计 Skill 与六级阶段证据清单，支持失败依赖阻断、上游重试导致下游 stale、来源 hash 重查和历史保留。各阶段仅记录外部资料与待核验声明，不确认训练成功或结论支持。同日继续增加 SB3 2.7.0 PPO/DQN 静态参数子集、条件覆盖检查、环境/data/依赖锁 Artifact 快照、v1/v2 兼容指纹和当前清单完整性阻断。完整 M2 仍缺真实任务评测与更完整后端语义；检查通过不代表 SB3 已安装或实际配置可执行。
+2026-12-12 更新。V2.1 把条件比较和后端静态校验统一到[有效参数](research-provenance-v21.md#协议有效参数)。V2.2 提供协议表单与完整 JSON 编辑、静态检查、修订冲突处理、版本差异、导出和阶段详情。`checks_passed` 仅表示规则检查通过，清单按版本展示外部记录与阻断原因，仍待人工核查。真实任务评审及更完整的后端语义仍待补齐。
+
+历史进度（2026-09-22）：R04 首个协议切片已实现来源关联的方法卡、内嵌假设草稿、ExperimentSpec 持久化、确定性缺项/冲突检查、预算估算、不可变 revision、规范 hash、CAS 修订和 API/Web 工具导出。支持不完整草稿，但不接受跨项目/不存在的引用。所有版本保持 `draft`，`checks_passed` 不表示科学核验或训练授权。方法卡代码映射仅保存声明的固定提交/文件/符号，不读取或验证外部仓库。同日新增 ResearchStepResult、复现/实验设计 Skill 与六级阶段证据清单，支持失败依赖阻断、上游重试导致下游 stale、来源 hash 重查和历史保留。各阶段仅记录外部资料与待核验声明，不确认训练成功或结论支持。同日继续增加 SB3 2.7.0 PPO/DQN 静态参数子集、条件覆盖检查、环境/data/依赖锁 Artifact 快照、v1/v2 兼容指纹和当前清单完整性阻断。完整 M2 仍缺真实任务评测与更完整后端语义；检查通过不代表 SB3 已安装或实际配置可执行。
 
 任务：
 
@@ -909,7 +915,11 @@ MVP 建议限制同一项目并发运行、checkpoint 数量、单任务输出�
 
 ## 18. 下一次开发的直接起点
 
-**当前接续点：R04 协议、M2 交接/清单及后端静态子集/资料指纹切片已落地，继续真实任务评测与完整 RL 协议契约；M1-A01—A05 仍未完成。** 已交付范围包括 M0/R01 骨架、30 个 Web Agent 工具、R02/R03 文献导入、SQLite v5、项目混合检索、比较 CSV/BibTeX、Library/Evidence Inspector 最小界面及 R04 方法卡/不可变协议草稿、ResearchStepResult/分级清单和两份应用 Skill。synthetic 10/30 和单个 DeepSeek 非 PPO 任务仍只对应各自的工程验收范围；固定任务四工具白名单的约 69.7% token 降幅不能外推到新增工具后的 Web 默认工具集。独立 Redis Worker 尚未注入科研工具服务；其接线与真实队列验收列为集成待办 I01，不能以 Web 工具成功替代。
+以[验收进度](#m1-acceptance-backlog)为准，优先保留可复跑的来源导航、桌面和移动流程记录。接下来有三项独立工作。
+
+1. 建立 10 篇精确版本论文与 30 条人工标注主张的基准，逐项重开来源，记录标注者、语义判断及分歧。现有合成 10/30 数据集继续用于工程回归。
+2. 使用新输出目录按[新版规则](evaluation-v21.md#文献任务)复测公开 DQN 任务，另行覆盖自然语言论文比较、非 PPO 资料整理和协议设计，保留成功与失败的 Trace、成本和人工评审。旧单例的四工具白名单节省约 69.7% token，仅适用于当时的固定任务。
+3. 独立完成 I01，核查真实 Redis 任务从 Worker 调用科研工具到项目持久化的全链路。M2 继续完善协议契约和后端检查范围，后续再推进多 seed 统计与训练执行。
 
 原首个切片目标保留如下，作为已交付骨架的追溯清单：
 

@@ -99,6 +99,7 @@ async function importResearchArxiv() {
 function createResearchState() {
   return {
     projects: [], selectedProjectId: null, papers: [], evidence: [], claims: [], indexes: [],
+    indexing: new Set(), indexRows: new Map(),
     projectListVersion: 0, projectLoadVersion: 0, view: "library", root: null,
     query: "", result: null, history: [], reader: null, loading: true, switching: false, semantic: false, disabled: false,
   };
@@ -111,6 +112,7 @@ function leaveResearch() {
   r.switching = false;
   r.reader?.close();
   r.root = null;
+  r.indexRows.clear();
   setResourceFeedback("", "");
 }
 
@@ -220,7 +222,7 @@ async function loadResearchProject(projectId) {
     ]);
     if (!current()) return false;
     if (r.selectedProjectId !== projectId) Object.assign(r, {view: "library", query: "", semantic: false});
-    Object.assign(r, {selectedProjectId: projectId, papers, evidence, claims, indexes,
+    Object.assign(r, {selectedProjectId: projectId, papers, evidence, claims, indexes, indexing: new Set(),
       history: history.items || [], result: null, loading: false});
     renderResearchSidebar();
     redrawResearch();
@@ -285,8 +287,15 @@ function createProjectForm(open) {
   return details;
 }
 
+function updateResearchSummary(summary = $("#resource-summary")) {
+  const r = state.research;
+  summary.textContent = [r.papers.length + " 个论文版本", r.evidence.length + " 条证据",
+    r.claims.length + " 条待核验主张", r.indexes.length + " 份已索引"].join("  ·  ");
+}
+
 function renderResearchWorkspace(summary, content) {
   const r = state.research;
+  r.indexRows.clear();
   const projectId = r.selectedProjectId;
   const project = r.projects.find(item => item.project_id === projectId);
   const root = researchNode("div", null, "rs-root");
@@ -309,8 +318,7 @@ function renderResearchWorkspace(summary, content) {
     if (!r.loading) root.append(createProjectForm(true));
     return;
   }
-  summary.textContent = [r.papers.length + " 个论文版本", r.evidence.length + " 条证据",
-    r.claims.length + " 条待核验主张", r.indexes.length + " 份已索引"].join("  ·  ");
+  updateResearchSummary(summary);
   const base = researchBase(projectId);
   const tools = researchNode("div", null, "rs-tools");
   const select = researchNode("select");
@@ -372,7 +380,8 @@ function renderResearchLibrary(panel, ctx) {
   panel.append(list);
   if (!r.papers.length) list.append(researchNode("p", "还没有文献。可以导入上方的版本，或从「检索」查找 arXiv 论文。", "resource-empty"));
   for (const paper of r.papers) {
-    const id = paper.paper_version_id, index = indexes.get(id);
+    const id = paper.paper_version_id;
+    let index = indexes.get(id);
     const card = researchNode("article", null, "rs-row");
     const meta = researchNode("div", null, "rs-meta");
     const scope = {full_text:"全文", abstract:"摘要", notes:"笔记"}[paper.content_scope] || "元数据";
@@ -381,27 +390,38 @@ function renderResearchLibrary(panel, ctx) {
     card.append(meta, researchNode("h3", paper.title), researchNode("span", paper.authors.join("、") || "未登记作者", "rs-muted"));
     const bar = researchNode("div", null, "rs-actions");
     const coverage = paper.read_pages.length ? "已读 " + paper.read_pages.length + " 页" : "未读";
-    const info = researchNode("span", coverage + (index ? "  ·  已索引 " + index.indexed_pages + "/" + index.page_count + " 页" : ""), "rs-muted");
+    const info = researchNode("span", coverage, "rs-muted");
     bar.append(info);
     if (paper.content_scope === "full_text") {
-      const build = researchButton(index ? "重建索引" : "索引全文", async () => {
-        build.disabled = true;
-        build.textContent = "索引中…";
-        const selection = r.projectLoadVersion;
+      const build = researchButton("", async () => {
+        const pending = r.indexing;
+        if (r.switching || !ctx.isCurrent() || pending.has(id)) return;
+        pending.add(id);
+        refresh(index);
+        const active = () => pending === r.indexing && ctx.projectId === r.selectedProjectId && r.root?.isConnected;
         try {
           const report = await researchFetch(ctx.base + "/papers/" + encodeURIComponent(id) + "/index" + (index ? "?rebuild=true" : ""), {});
-          if (!ctx.isCurrent() || selection !== r.projectLoadVersion) return;
+          if (!active()) return;
           r.indexes = r.indexes.filter(item => item.paper_version_id !== id).concat(report);
           r.result = null;
-          redrawResearch();
-          setResourceFeedback("success", "已索引 " + report.indexed_pages + "/" + report.page_count + " 页，共 " + report.chunk_count + " 个片段。");
+          updateResearchSummary();
+          if (r.view === "library") setResourceFeedback("success", "已索引 " + report.indexed_pages + "/" + report.page_count + " 页，共 " + report.chunk_count + " 个片段。");
         } catch (error) {
-          if (ctx.isCurrent()) setResourceFeedback("error", error.message);
+          if (active()) setResourceFeedback("error", error.message);
         } finally {
-          build.disabled = false;
-          build.textContent = index ? "重建索引" : "索引全文";
+          pending.delete(id);
+          if (active()) r.indexRows.get(id)?.(r.indexes.find(item => item.paper_version_id === id));
         }
       });
+      // Update only this version, including when the library was reopened mid-request.
+      function refresh(report) {
+        index = report;
+        info.textContent = coverage + (index ? "  ·  已索引 " + index.indexed_pages + "/" + index.page_count + " 页" : "");
+        build.disabled = r.indexing.has(id);
+        build.textContent = build.disabled ? "索引中…" : index ? "重建索引" : "索引全文";
+      }
+      r.indexRows.set(id, refresh);
+      refresh(index);
       bar.append(build);
     }
     if (paper.artifact_id) bar.append(researchButton("阅读原文", () => ResearchReader.open(ctx, {paper})));

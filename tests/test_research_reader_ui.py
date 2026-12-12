@@ -145,16 +145,37 @@ def test_mobile_claim_reader_rejects_unverified_and_late_sources(tmp_path):
       indexes:[], queries:[],
     });
     const datasets = {A:records("A", ["a","corrupt","b"]), B:records("B", ["b"])};
+    datasets.A.evidence.unshift(...Array.from({length:200}, (_, i) => ({
+      paper_version_id:"v_A", evidence_id:"previous-"+i, quote:"较早的摘录"
+    })));
+    datasets.A.papers.push(...["p1","p2"].map(id => ({
+      ...datasets.A.papers[0], source:"local", paper_version_id:id, artifact_id:id,
+      title:"PDF "+id, content_scope:"full_text"
+    })));
     const source = p => ({paper_version_id:"v_"+p, artifact_id:"abstract_"+p, artifact_sha256:"a".repeat(64),
       page:1, total_pages:1, page_kind:"text_document", content_scope:"abstract", extraction_method:"text",
       before:"前文", highlight:"原文"+p, after:"后文", char_start:2, char_end:5});
     const response = (body, status=200) => ({ok:status<400, status, json:async()=>body});
-    const requests = [];
+    const requests = [], indexes = [];
     let delay = false, release;
     window.fetch = async url => {
       requests.push(url);
       const [p, key] = url.split("?")[0].split("/").slice(4);
-      if (key !== "sources") return response({items:datasets[p][key]});
+      if (key === "papers" && url.endsWith("/index")) {
+        return new Promise(resolve => indexes.push(() => resolve(response({
+          paper_version_id:url.split("/").at(-2), indexed_pages:1, page_count:2, chunk_count:1
+        }))));
+      }
+      const params = new URL(url, location.href).searchParams;
+      if (url.includes("/p1/text?")) {
+        if (params.get("page") === "1") return response({detail:"该页没有文字层"},422);
+        return response({artifact_id:"p1", paper_version_id:"p1", page:2, total_pages:2,
+          page_kind:"pdf_page", text:"第二页正文", offset:0});
+      }
+      if (key !== "sources") {
+        const offset = Number(params.get("offset"));
+        return response({items:datasets[p][key].slice(offset,offset+Number(params.get("limit")))});
+      }
       if (url.endsWith("/corrupt")) return response({detail:{message:"哈希不匹配"}, highlight:"伪造文本"}, 409);
       if (p === "A" && url.endsWith("/b")) return response({detail:"找不到该证据", highlight:"伪造文本"}, 404);
       if (delay && p === "A") return new Promise(resolve => {release = resolve;});
@@ -177,6 +198,8 @@ def test_mobile_claim_reader_rejects_unverified_and_late_sources(tmp_path):
     (async () => {
       state.research.projects = ["A","B"].map(project_id => ({project_id, title:project_id}));
       await selectProject("A");
+      check(requests.some(url=>url.endsWith("/evidence?limit=200&offset=200")), "missing second page");
+      check(state.research.evidence[200].evidence_id === "a", "201st evidence not available");
       const dialog = await openClaim("a");
       check(dialog.querySelector("mark").textContent === "原文A" &&
         dialog.querySelector(".rs-text").textContent === "前文原文A后文", "source context and highlight");
@@ -191,6 +214,28 @@ def test_mobile_claim_reader_rejects_unverified_and_late_sources(tmp_path):
         check(el.scrollWidth <= el.clientWidth+1, el.tagName+" overflows at 390px: "+el.scrollWidth+"/"+el.clientWidth);
       }
       dialog.close();
+      await tick();
+      const clickTab = title => [...document.querySelectorAll(".rs-tabs button")].find(b => b.textContent === title).click();
+      clickTab("文献库");
+      const libraryButtons = title => [...document.querySelectorAll(".rs-list button")].filter(b => b.textContent === title);
+      libraryButtons("阅读原文")[1].click();
+      await tick();
+      const blank = $("dialog[open]");
+      blank.querySelector("input").value = "2";
+      blank.querySelector(".rs-actions button").click();
+      await tick();
+      check(blank.querySelector(".rs-text").textContent === "第二页正文", "blank cover blocked PDF navigation");
+      blank.close();
+      await tick();
+      const importId = $("#research-arxiv-id");
+      importId.value = "2401.00001v2";
+      libraryButtons("索引全文").forEach(b => b.click());
+      check(indexes.length === 2, "missing parallel request");
+      indexes[1](); await tick();
+      indexes[0](); await tick();
+      check(libraryButtons("重建索引").length === 2 && state.research.indexes.length === 2, "lost parallel index result");
+      check($("#research-arxiv-id").value === importId.value, "index completion cleared the import form");
+      clickTab("主张与证据");
       for (const [id, message] of [["corrupt","哈希不匹配"],["b","找不到该证据"]]) {
         const rejected = await openClaim(id);
         check(rejected.querySelector('[role="status"]').textContent.includes(message), "missing error: "+id);
