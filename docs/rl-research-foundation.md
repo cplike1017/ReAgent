@@ -4,7 +4,7 @@
 
 - **V2.1** [摘要与 PDF 分开记录](research-provenance-v21.md)，证据按原始快照定位。协议校验按后端默认值、公共参数、条件覆盖的顺序计算有效参数。
 - **V2.2** [PDF 索引和原文定位](research-indexes-v22.md)支持按版本建立页段索引，查找正文并核对原始页。工作台可保存摘录和待核验主张、对照论文、编辑[实验协议](research-protocols.md)、比较版本、查阅[阶段证据与复现清单](research-workflows.md)。
-- **能力边界** [SB3 2.7.0 参数校验](research-backends.md)只覆盖 PPO、DQN 的静态子集。阶段记录来自外部资料，仍需人工复核。批量资料集、OCR、自动调度、训练执行与多 seed 统计未实现。独立 Redis Worker 尚未注入科研服务。
+- **能力边界** [SB3 2.7.0 参数校验](research-backends.md)只覆盖 PPO、DQN 的静态子集。阶段记录来自外部资料，仍需人工复核。批量资料集、OCR、自动调度、训练执行与多 seed 统计未实现。[独立 Redis Worker](research-worker-v22.md) 已接入科研服务。
 
 首个 PPO 样例展示 Project → Artifact → PaperVersion → EvidenceSpan → Claim → Markdown Report 的引用链。研究问题、算法和环境由项目决定。完整交付进度见[改进计划](rl-research-assistant-improvement-plan.md#m1-acceptance-backlog)。
 
@@ -245,7 +245,7 @@ M1 Library/Evidence Inspector 验收（2026-09-20）：前端专项 109 passed�
 
 比较矩阵和引用也只从单个项目的持久记录生成：`GET /api/research/projects/{project_id}/exports/comparison.csv` 汇总论文版本、来源、阅读范围、Evidence 数量和已关联的待核验 Claim；`GET /api/research/projects/{project_id}/exports/references.bib` 为 arXiv、DOI 或本地来源生成稳定引用键和版本字段。两种导出均不会从标题或摘要推断方法结论，也不会将 Claim 提升为已核验。
 
-当前接入 Web 进程内运行时。Redis Worker 工厂尚未注入科研服务；Web 编排中的 researcher 档案可使用 `research_*`，其他专用档案保持原白名单。单用户项目关联校验不等同于多用户权限控制。
+Web 运行时和独立 Redis Worker 分别初始化科研服务，共用 SQLite 和资料目录。编排中的 researcher 档案可使用 `research_*`，其他专用档案保持原白名单。单用户项目关联校验不等同于多用户权限控制。
 
 ### Research 工作区
 

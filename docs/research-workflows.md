@@ -77,7 +77,7 @@ API body 就是上面的对象；工具使用 `{project_id, experiment_id, revis
 - [rl_reproduction](../skills/rl_reproduction/SKILL.md)：例如“强化学习复现审查”。选择精确协议，分级检查已提供的资料，归档来源、记录结果并导出复现清单。
 - [rl_experiment_design](../skills/rl_experiment_design/SKILL.md)：例如“强化学习实验设计”。从项目资料建立方法卡/假设、校验和保存草稿、审查版本差异，然后记录 protocol 阶段交接。
 
-沿用 `SKILLS_ENABLED`、`SKILLS_DIR` 和既有触发词匹配/上下文注入。它们是 ReAgent 应用 Skills，不会安装到用户的 Codex Skills 目录，也不新增自动执行权限。科研工具关闭时只说明能力缺口，不能声称已落库。Web 科研工具现共 30 个；Redis Worker 接线仍是 I01 待办。
+沿用 `SKILLS_ENABLED`、`SKILLS_DIR` 和既有触发词匹配/上下文注入。它们是 ReAgent 应用 Skills，不会安装到用户的 Codex Skills 目录，也不新增自动执行权限。科研工具关闭时只说明能力缺口，不能声称已落库。Web 科研工具现共 30 个；[独立 Worker](research-worker-v22.md) 通过同一开关注册工具并保留角色限制。
 
 ## 验证与后续
 
@@ -89,4 +89,4 @@ API body 就是上面的对象；工具使用 `{project_id, experiment_id, revis
 
 固定合成产物位于 `D:/others/Codex/research-workflows-m2-20260922/`：六级待核验记录、一次上游失败重试、前后清单、全部七条历史、数据库及 SHA-256 manifest。数据库重开后历史一致；失败重试使五个下游阶段变为 stale，原六条记录保持不变。这个运行没有真实模型调用、安装、训练或科学核验，也未部署到用户服务，不能替代真实任务验收。
 
-下一步是 M2 的后端专属协议/配置检查、环境与数据 Artifact 指纹及真实复现任务评测。安装/训练进程验收、指标可比性计算和结论人工核验尚未实现，不能把本轮的记录与分级展示视为这些能力已完成。M1-A01—A05 和 I01 仍保持[未完成验收状态](rl-research-assistant-improvement-plan.md#m1-acceptance-backlog)。
+下一步是 M2 的后端专属协议/配置检查、环境与数据 Artifact 指纹及真实复现任务评测。安装/训练进程验收、指标可比性计算和结论人工核验尚未实现，不能把本轮的记录与分级展示视为这些能力已完成。各项当前状态见[验收进度](rl-research-assistant-improvement-plan.md#m1-acceptance-backlog)。

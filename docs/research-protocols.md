@@ -6,7 +6,7 @@
 
 沿用 `RESEARCH_ENABLED=true` 和现有 `DATABASE_URL`。启用后的 API 启动会以事务将科研 Schema 从 v1/v2 升至 v3，新增方法卡、引用关系、实验及协议版本表；保留原项目/资料/查询和 Session/Execution 表。升级前按[科研基础备份说明](rl-research-foundation.md#6-备份恢复与回滚)备份。此轮代码未部署或重启用户服务。
 
-API、Web 工具共享现有 ResearchService 所持有的 repository。独立 Redis Worker 未接线；默认关闭科研开关时，新接口同样返回 503，工具不注册。当前是单用户的项目隔离，不是多租户认证。
+API、Web 工具共享现有 ResearchService 所持有的 repository。[独立 Worker](research-worker-v22.md) 在各自进程中打开共享仓库。关闭科研开关时，API 返回 503，工具不注册。当前是单用户的项目隔离，不是多租户认证。
 
 ## 方法卡
 

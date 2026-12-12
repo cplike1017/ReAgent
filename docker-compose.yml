@@ -27,6 +27,7 @@ services:
       RUNTIME_CONFIG_FILE: /data/runtime-settings.json
       AGENT_PROFILES_FILE: /data/agent_profiles.json
       RESEARCH_ARTIFACT_DIR: /data/research-artifacts
+      SANDBOX_DIR: /data/sandbox
     env_file:
       - path: .env
         required: false
@@ -45,6 +46,8 @@ services:
       TRACE_FILE: /data/traces.jsonl
       RUNTIME_CONFIG_FILE: /data/runtime-settings.json
       AGENT_PROFILES_FILE: /data/agent_profiles.json
+      RESEARCH_ARTIFACT_DIR: /data/research-artifacts
+      SANDBOX_DIR: /data/sandbox
     env_file:
       - path: .env
         required: false

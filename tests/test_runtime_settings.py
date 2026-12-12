@@ -159,3 +159,13 @@ def test_compose_persists_runtime_settings_and_custom_agent_profiles():
 
     assert "RUNTIME_CONFIG_FILE: /data/runtime-settings.json" in compose
     assert "AGENT_PROFILES_FILE: /data/agent_profiles.json" in compose
+
+
+def test_compose_shares_research_storage_and_sandbox_between_api_and_worker():
+    compose = Path("docker-compose.yml").read_text(encoding="utf-8")
+    api, worker = compose.split("  worker:\n", 1)
+    for service in (api.split("  api:\n", 1)[1], worker):
+        assert "DATABASE_URL: sqlite:////data/agent.db" in service
+        assert "RESEARCH_ARTIFACT_DIR: /data/research-artifacts" in service
+        assert "SANDBOX_DIR: /data/sandbox" in service
+        assert "- agent_data:/data" in service

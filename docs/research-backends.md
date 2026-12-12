@@ -64,7 +64,7 @@
 
 测试入口：`python -m pytest tests/test_research_backend_fingerprints.py -q`。覆盖后端版本、动作空间、归一化、参数覆盖与类型、API/工具一致性、哈希版本、旧 JSON 迁移、跨项目/伪造绑定、损坏传播和历史保留。
 
-M2 仍需真实任务评测和更完整后端契约；[M1-A01—A05 与 I01](rl-research-assistant-improvement-plan.md#m1-acceptance-backlog)继续保留为未完成验收任务。
+M2 仍需真实任务评测和更完整后端契约；文献与异步任务进度见[M1-A01—A05 与 I01](rl-research-assistant-improvement-plan.md#m1-acceptance-backlog)。
 
 
 2026-09-22 最终验收：新增 29 项回归；项目 `.venv` 全量 **580 passed、3 skipped、1 条既有 Starlette/AnyIO 警告**（147.24 秒）。独立审查发现的条件误报与输入/输出混用已修复并复查。编译、文档链接及 diff 检查通过。

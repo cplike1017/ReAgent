@@ -101,7 +101,7 @@ EMBEDDING_MODEL=your-embedding-model
 
 归档、索引和检索都不会自动登记已读页。系统不做 OCR，定位成功只证明摘录存在，主张仍为 `unverified`。复现清单记录外部证据。当前未提供训练执行、多 seed 统计或自动科学核验。
 
-科研 API 入口为 `/api/research/projects`，可在 `/docs` 试用。Web 直连聊天注册 30 个 `research_*` 工具，使用本地单用户项目，无需 Redis。独立 Redis Worker 尚未接入科研服务。查看[配置和接口示例](docs/rl-research-foundation.md)及 [M1 验收进度](docs/rl-research-assistant-improvement-plan.md#m1-acceptance-backlog)。
+科研 API 入口为 `/api/research/projects`，可在 `/docs` 试用。Web 直连聊天注册 30 个 `research_*` 工具，使用本地单用户项目，无需 Redis。[独立 Redis Worker](docs/research-worker-v22.md) 可通过同一开关处理异步科研任务，需与 API 共用 SQLite、沙箱和资料目录。查看[配置和接口示例](docs/rl-research-foundation.md)及 [M1 验收进度](docs/rl-research-assistant-improvement-plan.md#m1-acceptance-backlog)。
 
 #### 离线样例与验收
 

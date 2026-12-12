@@ -6,7 +6,7 @@
 
 **V2.1 已交付，V2.2 正在建设科研工作台。** 从[科研基础说明](rl-research-foundation.md)启用服务，进入 [Research 工作台](research-workspace-v22.md)。V2.1 修正[队列交付归属](redis-stream-queue-migration-plan.md)、[工具结果核对](hitl-tool-governance.md)、[来源与有效参数校验](research-provenance-v21.md)和[评测规则](evaluation-v21.md)。V2.2 将科研 SQLite 升至 v7，增加 [PDF 索引与原文定位](research-indexes-v22.md)，支持按项目检索、核对引用、比较论文、编辑协议和查看复现清单。
 
-M1 尚待真实论文人工标注与多任务人工语义评审，具体进度见[第 13 节](#m1-acceptance-backlog)。M2 已交付[方法卡与不可变协议草稿](research-protocols.md)、[交接与分级清单](research-workflows.md)、两份应用 Skill 以及 [SB3 静态检查子集与资料指纹](research-backends.md)。独立 Redis Worker 尚未接入科研服务。训练执行、自动调度与多 seed 统计仍在规划中。
+M1 尚待真实论文人工标注与多任务人工语义评审，具体进度见[第 13 节](#m1-acceptance-backlog)。M2 已交付[方法卡与不可变协议草稿](research-protocols.md)、[交接与分级清单](research-workflows.md)、两份应用 Skill 以及 [SB3 静态检查子集与资料指纹](research-backends.md)。[独立 Redis Worker](research-worker-v22.md) 已接入科研服务并完成跨进程验收。训练执行、自动调度与多 seed 统计仍在规划中。
 
 产品方向是 **通用 Agent + 可复用的强化学习科研能力**。首个 **PPO 单智能体复现与实验分析** 样例使用公开论文元数据、摘要短摘录与合成指标，未运行训练或统计分析。其他算法和环境由研究任务指定。
 
@@ -86,7 +86,7 @@ v0.1 用已有文件完成此场景；v0.2 才让工作台实际启动训练。�
 | 通用统计 | [analyze.py](../app/tools/builtin/analyze.py) 支持 CSV/JSON 分组与行级统计 | RL 结果 Schema、seed 层级、预算对齐、区间估计、缺失/失败运行处理 |
 | 多 Agent | [profiles.py](../app/orchestrator/profiles.py)、[runner.py](../app/orchestrator/runner.py) 已有角色白名单和依赖调度 | 科研输出契约、工件引用、独立审查、持久化等待；当前依赖上下文主要拼接答案文本 |
 | 工具治理 | [工具审批与调用账本](hitl-tool-governance.md)支持执行前确认和结果不确定时的人工核对 | 面向训练预算与协议哈希的限范围授权 |
-| 异步队列 | [Stream 交付保护](redis-stream-queue-migration-plan.md)检查投递归属、attempt 和终态，拒绝同键异请求 | 科研 Worker 接线、训练端幂等、持久业务记录与消息一致性及故障演练 |
+| 异步队列 | [Stream 交付保护](redis-stream-queue-migration-plan.md)检查投递归属、attempt 和终态，拒绝同键异请求，科研工具已接入 Worker | 训练端幂等、持久业务记录与消息一致性及故障演练 |
 | 前端执行 | [执行记录与 SSE](../app/api/web.py)支持回放和取消。[科研工作台](research-workspace-v22.md)按项目管理文献、证据和协议 | TrainingRun 管理、外部训练取消与状态对账 |
 | 记忆 | [memory/](../app/memory/) 有 SQLite 向量检索与事实提炼 | 按项目隔离，区分原始来源、确认结论和临时推断，保留失效/更新关系 |
 | 评测 | [双模式离线回归](evaluation-v21.md)、合成证据集与公开 DQN 任务评分器 | 真实论文、多任务人工评审、统计陷阱集、成本与质量联合评价 |
@@ -678,7 +678,7 @@ MLflow 能记录参数、指标和工件，可作为外部跟踪系统；科研�
 - [x] **M1-A04 · Claim 到来源页的可操作导航。** 从主张经证据重开原始快照，核对高亮、上下文及可用的 PDF 原页，关闭后返回工作台。[浏览器回归](../tests/test_research_reader_ui.py)覆盖摘要、第 201 条证据、校验失败、跨项目拒绝、迟到响应和 390 像素视口。[来源测试](../tests/test_research_sources.py)独立验证实际文件和项目边界。
 - [x] **M1-A05 · 科研前端模块拆分。** 项目加载、导入、检索与渲染已移出 `app/static/app.js`，由[工作台](../app/static/research.js)、[阅读器](../app/static/research-reader.js)、[论文对比](../app/static/research-comparison.js)和[协议面板](../app/static/research-protocols.js)分工处理。[工作台测试](../tests/test_research_workspace.py)覆盖加载顺序、重复渲染、跨页关联、项目切换与执行状态。导入、聊天、SSE 及桌面和手机流程见[回归记录](research-workspace-v22.md#回归检查)。
 
-- [ ] **I01 · Redis Worker 科研工具接线（独立集成项）。** 需验收开关、Worker 生命周期与项目隔离，并通过真实 Redis 任务调用科研工具、核查持久化结果。现有 Web 注册和普通队列任务未覆盖这条路径。
+- [x] **I01 · Redis Worker 科研工具接线。** [自动化测试](../tests/test_worker_research.py)覆盖开关、生命周期、审批、角色和项目隔离。真实 Redis 与独立 Worker 在脚本模型驱动下创建项目、导入资料，API 读回资料 ID 和原文字节并确认任务已 ACK。部署与复测见[Worker 指南](research-worker-v22.md)。
 
 ### M2：实验协议与复现助手（5–7 人日）
 
@@ -919,7 +919,7 @@ MVP 建议限制同一项目并发运行、checkpoint 数量、单任务输出�
 
 1. 建立 10 篇精确版本论文与 30 条人工标注主张的基准，逐项重开来源，记录标注者、语义判断及分歧。现有合成 10/30 数据集继续用于工程回归。
 2. 使用新输出目录按[新版规则](evaluation-v21.md#文献任务)复测公开 DQN 任务，另行覆盖自然语言论文比较、非 PPO 资料整理和协议设计，保留成功与失败的 Trace、成本和人工评审。旧单例的四工具白名单节省约 69.7% token，仅适用于当时的固定任务。
-3. 独立完成 I01，核查真实 Redis 任务从 Worker 调用科研工具到项目持久化的全链路。M2 继续完善协议契约和后端检查范围，后续再推进多 seed 统计与训练执行。
+3. 为已接入的科研 Worker 补充进程中断和恢复演练。M2 继续完善协议契约和后端检查范围，后续再推进多 seed 统计与训练执行。
 
 原首个切片目标保留如下，作为已交付骨架的追溯清单：
 

@@ -16,7 +16,7 @@ Consumer Group 把新消息分发给 Worker，PEL 保留未确认消息供超时
 第六阶段会在取到 Job 后把 trace_context 注入 contextvars，继续同一 Trace。
 """
 import asyncio
-from contextlib import suppress
+from contextlib import AsyncExitStack, ExitStack, closing, suppress
 import os
 import signal
 
@@ -26,11 +26,17 @@ from app.agent.runtime import AgentRuntime
 from app.checkpoint.repository import SQLiteCheckpointRepository
 from app.config import Settings, get_settings
 from app.llm.client import create_llm_client
+from app.memory.embedding import create_embedding_client
 from app.orchestrator.registry import ProfileRegistry
 from app.orchestrator.repository import SQLiteOrchestrationRepository
 from app.orchestrator.runner import OrchestratorRunner
 from app.queue.consumer import process_job
 from app.queue.producer import RedisJobQueue
+from app.research.artifacts import ArtifactStore
+from app.research.literature import ArxivClient
+from app.research.repository import SQLiteResearchRepository
+from app.research.service import ResearchService
+from app.research.tools import register_research_tools
 from app.session.repository import SQLiteSessionRepository
 from app.tools.builtin import build_default_registry
 from app.tools.approvals import ToolApprovalService
@@ -40,25 +46,37 @@ from app.tracing.recorder import TraceRecorder
 
 
 def build_runtime_factory(settings: Settings, recorder: TraceRecorder | None = None):
-    """返回 () -> AgentRuntime 的工厂；共享持久化资源由 factory.close 释放。"""
-    session_repo = SQLiteSessionRepository(settings.database_url)
-    checkpoint_repo = SQLiteCheckpointRepository(settings.database_url)
-    invocation_repo = SQLiteToolInvocationRepository(settings.database_url)
-    approval_service = ToolApprovalService(
-        settings.database_url,
-        timeout_seconds=settings.tool_approval_timeout_seconds,
-        poll_seconds=settings.tool_approval_poll_seconds,
-    )
-    profile_registry = ProfileRegistry(settings) if settings.orchestrator_enabled else None
-    orchestration_repo = (
-        SQLiteOrchestrationRepository(settings.database_url)
-        if settings.orchestrator_enabled
-        else None
-    )
+    """每个任务创建独立运行时，Worker 退出时用 await factory.aclose() 释放共享资源。"""
+    db = settings.database_url
+    # Keep ownership here even when a later dependency fails to initialize.
+    with ExitStack() as opening:
+        session_repo = opening.enter_context(closing(SQLiteSessionRepository(db)))
+        checkpoint_repo = opening.enter_context(closing(SQLiteCheckpointRepository(db)))
+        invocation_repo = opening.enter_context(closing(SQLiteToolInvocationRepository(db)))
+        approval_service = opening.enter_context(closing(ToolApprovalService(
+            db, timeout_seconds=settings.tool_approval_timeout_seconds,
+            poll_seconds=settings.tool_approval_poll_seconds,
+        )))
+        profile_registry = orchestration_repo = None
+        if settings.orchestrator_enabled:
+            profile_registry = ProfileRegistry(settings)
+            orchestration_repo = opening.enter_context(closing(SQLiteOrchestrationRepository(db)))
+        research_service = close_embedding = None
+        if settings.research_enabled:
+            repository = opening.enter_context(closing(SQLiteResearchRepository(db)))
+            artifacts = ArtifactStore(settings.research_artifact_dir, settings.sandbox_dir,
+                                      settings.research_max_artifact_bytes)
+            literature = ArxivClient(settings)
+            embedding = create_embedding_client(settings)
+            close_embedding = getattr(embedding, "aclose", None)
+            research_service = ResearchService(repository, artifacts, literature, embedding)
+        resources = opening.pop_all()
 
     def factory() -> AgentRuntime:
         llm = create_llm_client(settings)
         registry = build_default_registry()
+        if research_service is not None:
+            register_research_tools(registry, research_service)
         orchestrator = None
         if settings.orchestrator_enabled:
             orchestrator = OrchestratorRunner(
@@ -83,21 +101,29 @@ def build_runtime_factory(settings: Settings, recorder: TraceRecorder | None = N
             orchestrator=orchestrator,
         )
 
-    closed = False
+    async def aclose() -> None:
+        nonlocal close_embedding
+        callback, close_embedding = close_embedding, None
+        try:
+            if callback is not None:
+                await callback()
+        finally:
+            resources.close()
 
     def close() -> None:
-        nonlocal closed
-        if closed:
+        """兼容同步调用方。带异步连接池的 Worker 应在原事件循环内 await aclose()。"""
+        if close_embedding is None:
+            resources.close()
             return
-        closed = True
-        invocation_repo.close()
-        approval_service.close()
-        checkpoint_repo.close()
-        session_repo.close()
-        if orchestration_repo is not None:
-            orchestration_repo.close()
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            asyncio.run(aclose())
+            return
+        raise RuntimeError("请在当前事件循环中使用 await factory.aclose() 关闭异步 Embedding 客户端")
 
     factory.close = close
+    factory.aclose = aclose
     factory.owns_runtime = True
     return factory
 
@@ -114,23 +140,24 @@ async def run_worker(
     :param queue: 可注入的队列（测试用 fakeredis；缺省按 settings.redis_url 自建）
     """
     settings = settings or get_settings()
-    owns_redis = queue is None
     recorder = TraceRecorder(
         settings.trace_file,
         enabled=settings.trace_enabled,
         capture_content=settings.trace_capture_content,
     )
-    if queue is None:
-        redis = aioredis.from_url(settings.redis_url, decode_responses=True)
-        queue = RedisJobQueue(redis, settings, recorder=recorder)
-    runtime_factory = build_runtime_factory(settings, recorder=recorder)
+    async with AsyncExitStack() as resources:
+        if queue is None:
+            redis = aioredis.from_url(settings.redis_url, decode_responses=True)
+            resources.push_async_callback(redis.aclose)
+            queue = RedisJobQueue(redis, settings, recorder=recorder)
+        runtime_factory = build_runtime_factory(settings, recorder=recorder)
+        resources.push_async_callback(runtime_factory.aclose)
 
-    print(
-        f"[{worker_id}] 启动，监听 Stream {queue.stream_name} "
-        f"group={queue.consumer_group}（max_attempts={settings.max_attempts}）",
-        flush=True,
-    )
-    try:
+        print(
+            f"[{worker_id}] 启动，监听 Stream {queue.stream_name} "
+            f"group={queue.consumer_group}（max_attempts={settings.max_attempts}）",
+            flush=True,
+        )
         while shutdown_event is None or not shutdown_event.is_set():
             claimed = await queue.claim_stale(consumer_name=worker_id, count=1)
             delivery = claimed[0] if claimed else None
@@ -179,11 +206,7 @@ async def run_worker(
                     + (f"（重试至 attempt={done.attempt}）" if done.attempt else ""),
                     flush=True,
                 )
-    finally:
-        runtime_factory.close()
-        if owns_redis:
-            await redis.aclose()
-        print(f"[{worker_id}] 已退出", flush=True)
+    print(f"[{worker_id}] 已退出", flush=True)
 
 
 async def main() -> None:
