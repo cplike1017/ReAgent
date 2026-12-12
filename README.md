@@ -103,6 +103,8 @@ EMBEDDING_MODEL=your-embedding-model
 
 科研 API 入口为 `/api/research/projects`，可在 `/docs` 试用。Web 直连聊天注册 30 个 `research_*` 工具，使用本地单用户项目，无需 Redis。[独立 Redis Worker](docs/research-worker-v22.md) 可通过同一开关处理异步科研任务，需与 API 共用 SQLite、沙箱和资料目录。查看[配置和接口示例](docs/rl-research-foundation.md)及 [M1 验收进度](docs/rl-research-assistant-improvement-plan.md#m1-acceptance-backlog)。
 
+用[科研多任务评测](docs/research-task-suite-v22.md)复测跨论文比较与 DQN 实验设计。`python -m evals.research_task_suite --smoke --output evals/runs/v22-smoke` 在新目录生成离线演练。真实供应商模式需显式传入 `--real` 和固定 PDF 目录，可能产生费用。
+
 #### 离线样例与验收
 
 以下命令各自使用新的输出目录。首个命令生成 PPO [示例报告](docs/examples/ppo-research-foundation-report.md)、数据库和快照。第二个使用脚本模型与合成 DQN 笔记生成对话、报告和 Trace。第三个用 10 份合成资料和 30 条主张测试去重、哈希、定位重开和待核验状态。
